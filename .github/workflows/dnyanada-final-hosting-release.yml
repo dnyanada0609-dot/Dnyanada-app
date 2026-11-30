@@ -3,7 +3,7 @@ name: Publish DNYANADA Teacher and Admin Final
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish BOTH websites (choose yes only for final release)
+        description: no = build and verify only; yes = publish Teacher and Admin websites
         required: true
         default: 'no'
         type: choice
@@ -17,7 +17,6 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: ${{ inputs.publish == 'yes' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -76,6 +75,7 @@ jobs:
         PY
 
         python3 dnyanada_account_isolation.py
+        python3 dnyanada_poshan_18_fix.py
 
         cp dnyanada_cloud_backup.js www/dnyanada_cloud_backup.js
         python3 - <<'VERIFY'
@@ -92,6 +92,10 @@ jobs:
             assert len(parts)==1, name
             h=base64.b64decode(parts[0],validate=True).decode()
             assert 'DN_CCE_STABLE_NOTES_20261126' in h, 'CCE repair missing: '+name
+        for name in ('poshanFrame','centerPoshanFrame'):
+            parts=re.findall(r'\b'+name+r':\s*"([A-Za-z0-9+/=]+)"',payload)
+            assert len(parts)==1, name
+            assert 'DN_POSHAN_18_SLOTS_20261130_V1' in base64.b64decode(parts[0],validate=True).decode(), name
         assert 'scopedBackupV2' in Path('www/dnyanada_cloud_backup.js').read_text()
         print('Website candidate: membership, UID isolation, CCE stable notes and cloud scope present')
         VERIFY
@@ -263,6 +267,7 @@ jobs:
         print('Both release directories validated; authentication settings and records untouched.')
         PYVERIFY
     - name: Publish Teacher website
+      if: ${{ inputs.publish == 'yes' }}
       uses: FirebaseExtended/action-hosting-deploy@v0
       with:
         repoToken: ${{ secrets.GITHUB_TOKEN }}
@@ -271,6 +276,7 @@ jobs:
         channelId: live
         entryPoint: release-teacher
     - name: Publish Admin Panel
+      if: ${{ inputs.publish == 'yes' }}
       uses: FirebaseExtended/action-hosting-deploy@v0
       with:
         repoToken: ${{ secrets.GITHUB_TOKEN }}
@@ -279,6 +285,7 @@ jobs:
         channelId: live
         entryPoint: release-admin
     - name: Verify published endpoints
+      if: ${{ inputs.publish == 'yes' }}
       run: |
         set -euo pipefail
         curl --fail --silent --show-error --location --retry 5 --retry-delay 10 --max-time 120 https://dnyanada-app-1df67.web.app/ -o /tmp/dn-teacher-live.html
