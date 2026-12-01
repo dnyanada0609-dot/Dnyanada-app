@@ -274,3 +274,15 @@ jobs:
           echo "All preliminary checks passed."
           echo "Decimal calculation tests passed."
           echo "Firebase deployment NOT performed."
+      - name: Export Poshan Test HTML
+        run: |
+          cp /tmp/dn-poshan-module.html poshan-test.html
+
+      - name: Upload Poshan Test HTML
+        uses: actions/upload-artifact@v4
+        with:
+          name: DNYANADA-Poshan-Offline-Test
+          path: poshan-test.html
+          if-no-files-found: error
+          retention-days: 1
+          
