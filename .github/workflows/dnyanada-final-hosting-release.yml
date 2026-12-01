@@ -76,7 +76,7 @@ jobs:
 
         python3 dnyanada_account_isolation.py
         python3 dnyanada_poshan_18_fix.py
-
+        python3 dnyanada_poshan_decimal_fix.py
         cp dnyanada_cloud_backup.js www/dnyanada_cloud_backup.js
         python3 - <<'VERIFY'
         from pathlib import Path
