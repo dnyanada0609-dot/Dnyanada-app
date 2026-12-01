@@ -1,0 +1,50 @@
+name: DNYANADA Poshan Safe Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Assemble Teacher HTML
+        run: |
+          set -euo pipefail
+          mkdir -p www
+          cat \
+            part1_CCE_Marks_Web_Print_Fix.txt \
+            part2_CCE_Marks_Web_Print_Fix.txt \
+            part3_CCE_Marks_Web_Print_Fix.txt \
+            part4_CCE_Marks_Web_Print_Fix.txt \
+            > www/index.html
+          test -s www/index.html
+
+      - name: Apply Account Isolation
+        run: |
+          python3 dnyanada_account_isolation.py
+
+      - name: Apply Poshan 18 Slots Fix
+        run: |
+          python3 dnyanada_poshan_18_fix.py
+
+      - name: Apply Poshan Decimal Fix
+        run: |
+          python3 dnyanada_poshan_decimal_fix.py
+
+      - name: Safe Test Completed
+        run: |
+          echo "Nutrition patch checks completed."
+          echo "Firebase deployment NOT performed."
+          
