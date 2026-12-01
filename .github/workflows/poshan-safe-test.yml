@@ -9,6 +9,10 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
 
     steps:
       - name: Checkout repository
@@ -19,32 +23,124 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Assemble Teacher HTML
+      - name: Prepare HTML using existing release sequence
         run: |
           set -euo pipefail
-          mkdir -p www
-          cat \
-            part1_CCE_Marks_Web_Print_Fix.txt \
-            part2_CCE_Marks_Web_Print_Fix.txt \
-            part3_CCE_Marks_Web_Print_Fix.txt \
-            part4_CCE_Marks_Web_Print_Fix.txt \
-            > www/index.html
-          test -s www/index.html
 
-      - name: Apply Account Isolation
-        run: |
-          python3 dnyanada_account_isolation.py
+          python3 - <<'PY'
+          from pathlib import Path
+          import textwrap
+          import subprocess
 
-      - name: Apply Poshan 18 Slots Fix
-        run: |
-          python3 dnyanada_poshan_18_fix.py
+          p = Path(
+              '.github/workflows/dnyanada-final-hosting-release.yml'
+          )
+
+          lines = p.read_text(encoding='utf-8').splitlines()
+
+          start = lines.index(
+              '    - name: Prepare teacher website and verify CCE repair'
+          )
+
+          if lines[start + 1] != '      run: |':
+              raise SystemExit('STOP: Release workflow format mismatch')
+
+          end = lines.index(
+              '        python3 dnyanada_poshan_18_fix.py',
+              start + 2
+          )
+
+          block = lines[start + 2:end + 1]
+
+          script = textwrap.dedent('\n'.join(block)) + '\n'
+
+          required = [
+              'python3 dnyanada_login_cloud_fix.py',
+              'python3 dnyanada_inject_gate.py',
+              'python3 dnyanada_sanchayi_11page_print_fix.py',
+              'python3 dnyanada_sanchayi_print_v2.py',
+              'python3 dnyanada_account_isolation.py',
+              'python3 dnyanada_poshan_18_fix.py'
+          ]
+
+          positions = [script.index(x) for x in required]
+
+          if positions != sorted(positions):
+              raise SystemExit('STOP: Patch order mismatch')
+
+          if 'firebase deploy' in script:
+              raise SystemExit('STOP: Deployment command detected')
+
+          target = Path('/tmp/dn-poshan-prepare.sh')
+          target.write_text(script, encoding='utf-8')
+
+          subprocess.run(
+              ['bash', str(target)],
+              check=True
+          )
+
+          print('OK: Existing release preparation completed')
+          PY
 
       - name: Apply Poshan Decimal Fix
         run: |
+          set -euo pipefail
+          python3 -m py_compile dnyanada_poshan_decimal_fix.py
           python3 dnyanada_poshan_decimal_fix.py
+
+      - name: Verify nutrition and security markers
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import base64
+
+          s = Path('www/index.html').read_text(encoding='utf-8')
+
+          assert 'function checkMembership(' in s
+          assert 'source:"server"' in s
+          assert 'dn_uid_v1:' in s
+
+          matches = re.findall(
+              r'<script\b[^>]*\bid="dn-payload"[^>]*>([A-Za-z0-9+/=]+)</script>',
+              s
+          )
+
+          assert len(matches) == 1
+
+          body = base64.b64decode(
+              matches[0], validate=True
+          ).decode()
+
+          def module(name):
+              hits = re.findall(
+                  r'\b' + name + r':\s*"([A-Za-z0-9+/=]+)"',
+                  body
+              )
+              assert len(hits) == 1, name
+              return base64.b64decode(
+                  hits[0], validate=True
+              ).decode()
+
+          h = module('poshanFrame')
+
+          assert 'DN_POSHAN_18_SLOTS_20261130_V1' in h
+          assert 'DN_POSHAN_DECIMAL_20261201_V1' in h
+          assert 'grainDecimals18' in h
+          assert 'function dnRound(' in h
+          assert 'function dnUsed(' in h
+
+          assert 'DN_POSHAN_18_SLOTS_20261130_V1' in module(
+              'centerPoshanFrame'
+          )
+
+          print('OK: Nutrition decimal markers verified')
+          print('OK: Account isolation markers retained')
+          print('OK: Membership gate markers retained')
+          print('NO FIREBASE DEPLOYMENT')
+          PY
 
       - name: Safe Test Completed
         run: |
-          echo "Nutrition patch checks completed."
+          echo "All preliminary checks passed."
           echo "Firebase deployment NOT performed."
-          
