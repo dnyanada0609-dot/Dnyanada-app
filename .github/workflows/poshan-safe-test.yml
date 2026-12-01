@@ -51,7 +51,6 @@ jobs:
           )
 
           block = lines[start + 2:end + 1]
-
           script = textwrap.dedent('\n'.join(block)) + '\n'
 
           required = [
@@ -134,13 +133,144 @@ jobs:
               'centerPoshanFrame'
           )
 
+          Path('/tmp/dn-poshan-module.html').write_text(
+              h, encoding='utf-8'
+          )
+
           print('OK: Nutrition decimal markers verified')
           print('OK: Account isolation markers retained')
           print('OK: Membership gate markers retained')
-          print('NO FIREBASE DEPLOYMENT')
           PY
+
+      - name: Test exact decimal calculations
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          h = Path('/tmp/dn-poshan-module.html').read_text(
+              encoding='utf-8'
+          )
+
+          start = h.index('function dnParse(value){')
+          end = h.index('function grainCount(value){', start)
+
+          helper = h[start:end]
+
+          tests = r'''
+          const assert = require('node:assert/strict');
+
+          var dnPrecisionWriting = false;
+          const storageKey = 'test-only';
+
+          const s = {
+            grainDecimals18: {}
+          };
+
+          const localStorage = {
+            getItem: () => null
+          };
+
+          const dnKeys = [
+            'तांदूळ',
+            'जिरे',
+            'मोहरी',
+            'हळद',
+            'मिरची'
+          ];
+
+          function dnKey(name){return name;}
+
+          assert.equal(dnAdd('0.1','0.2'),'0.3');
+
+          assert.equal(
+            dnAdd('12.123456','0.000001'),
+            '12.123457'
+          );
+
+          assert.equal(
+            dnSub('10.12345','0.12345'),
+            '10'
+          );
+
+          assert.equal(
+            dnMul('0.00015','123'),
+            '0.01845'
+          );
+
+          assert.equal(
+            dnAdd('1.123456789','0.000000001'),
+            '1.12345679'
+          );
+
+          assert.equal(dnRound('1.234567',0),'1');
+          assert.equal(dnRound('1.234567',1),'1.2');
+          assert.equal(dnRound('1.234567',2),'1.23');
+          assert.equal(dnRound('1.234567',3),'1.235');
+          assert.equal(dnRound('1.234567',4),'1.2346');
+          assert.equal(dnRound('1.234567',5),'1.23457');
+
+          assert.equal(dnRound('0.000005',5),'0.00001');
+
+          assert.equal(grainDecimalPlaces('तांदूळ'),3);
+          assert.equal(grainDecimalPlaces('जिरे'),5);
+          assert.equal(grainDecimalPlaces('मोहरी'),5);
+          assert.equal(grainDecimalPlaces('हळद'),5);
+          assert.equal(grainDecimalPlaces('मिरची'),4);
+
+          for(let d=0;d<=5;d++){
+            s.grainDecimals18['तांदूळ']=d;
+            assert.equal(grainDecimalPlaces('तांदूळ'),d);
+          }
+
+          assert.equal(
+            grainQuantityBalance(
+              '10.123456',
+              '2.123456',
+              '0.123456',
+              'तांदूळ'
+            ),
+            '12.12346'
+          );
+
+          assert.equal(
+            grainQuantityUse(
+              '10',
+              '100',
+              '0.00015',
+              'जिरे'
+            ),
+            '0.15000'
+          );
+
+          assert.equal(
+            dnNonneg('-0.00001'),
+            '0'
+          );
+
+          assert.equal(dnParse('abc'),null);
+
+          console.log('PASS: Exact decimal addition');
+          console.log('PASS: Exact decimal subtraction');
+          console.log('PASS: Exact decimal multiplication');
+          console.log('PASS: Precision from 0 to 5');
+          console.log('PASS: Grain balance calculation');
+          console.log('PASS: Grain consumption calculation');
+          console.log('PASS: Original calculation precision');
+          '''
+
+          Path('/tmp/dn-decimal-test.js').write_text(
+              helper + '\n' + tests,
+              encoding='utf-8'
+          )
+          PY
+
+          node --check /tmp/dn-decimal-test.js
+          node /tmp/dn-decimal-test.js
 
       - name: Safe Test Completed
         run: |
           echo "All preliminary checks passed."
+          echo "Decimal calculation tests passed."
           echo "Firebase deployment NOT performed."
