@@ -266,7 +266,167 @@ jobs:
             assert (public/'index.html').is_file()
         print('Both release directories validated; authentication settings and records untouched.')
         PYVERIFY
+    - name: Integrate final three CCE fixes
+      env:
+        RELEASE_MODE: ${{ inputs.publish }}
+      run: |
+        set -euo pipefail
+
+        if [ "$RELEASE_MODE" != "no" ]; then
+          echo "STOP: Complete integrated test before publishing"
+          exit 1
+        fi
+
+        python3 - <<'CCEFIX'
+        from pathlib import Path
+        import base64
+        import re
+        import subprocess
+        import tempfile
+        import sys
+
+        p = Path('release-teacher/public/index.html')
+        original = p.read_bytes()
+
+        outer = rb'<script\b[^>]*\bid="dn-payload"[^>]*>([A-Za-z0-9+/=]+)</script>'
+
+        matches = list(re.finditer(outer, original))
+
+        assert len(matches) == 1, 'Payload mismatch'
+
+        m = matches[0]
+
+        payload = base64.b64decode(
+            m.group(1), validate=True
+        )
+
+        inner = rb'\bcceFrame:\s*"([A-Za-z0-9+/=]+)"'
+
+        frames = list(re.finditer(inner, payload))
+
+        assert len(frames) == 1, 'CCE frame mismatch'
+
+        f = frames[0]
+
+        old = base64.b64decode(
+            f.group(1), validate=True
+        )
+
+        markers = [
+            b'DN_CCE_STABLE_NOTES_20261126',
+            b'DN_CCE_CUM_ID_20261126_V1'
+        ]
+
+        for marker in markers:
+            assert marker in old, marker
+
+        with tempfile.TemporaryDirectory() as folder:
+
+            src = Path(folder) / 'original-cce.html'
+            dst = Path(folder) / 'patched-cce.html'
+
+            src.write_bytes(old)
+
+            subprocess.run([
+                sys.executable,
+                'cce_final_three_fixes.py',
+                str(src),
+                'DNYANADA_Class_1_to_3_Subjectwise_Notes-1.html',
+                str(dst)
+            ], check=True)
+
+            new = dst.read_bytes()
+
+            assert src.read_bytes() == old
+
+        for marker in markers:
+            assert old.count(marker) == new.count(marker)
+
+        assert b'DN_CCE_FINAL_THREE_FIXES_20261203' in new
+        assert b'DN_CCE_PRIMARY_NOTES_20261203_V1' in new
+
+        script_rx = rb'<script\b[^>]*>.*?</script\s*>'
+
+        old_scripts = re.findall(
+            script_rx, old, re.S | re.I
+        )
+
+        for script in old_scripts:
+
+            if b'function gyGenderNote(value)' in script:
+                continue
+
+            if b'id="gy-notes-subject-workflow"' in script:
+                continue
+
+            assert script in new, 'Existing script changed'
+
+        def section(data, start, end):
+            i = data.index(start)
+            j = data.index(end, i)
+            return data[i:j]
+
+        assert section(
+            old,
+            b'<table id="marksTable">',
+            b'</table>'
+        ) == section(
+            new,
+            b'<table id="marksTable">',
+            b'</table>'
+        )
+
+        assert section(
+            old,
+            b'function buildRows(){',
+            b'function nums('
+        ) == section(
+            new,
+            b'function buildRows(){',
+            b'function nums('
+        )
+
+        assert b'gyFinalNoteLabel' in new
+        assert b'gyFinalStudentGender' in new
+        assert b'gy-final-edit-label' in new
+        assert b'gyanadaCCEMarksLabelsV1' in new
+
+        assert b'CCE Final Three Fixes - DEMO' not in new
+
+        updated_payload = (
+            payload[:f.start(1)]
+            + base64.b64encode(new)
+            + payload[f.end(1):]
+        )
+
+        result = (
+            original[:m.start(1)]
+            + base64.b64encode(updated_payload)
+            + original[m.end(1):]
+        )
+
+        p.write_bytes(result)
+
+        print('PASS: Three CCE fixes integrated')
+        print('PASS: Existing CCE markers retained')
+        print('PASS: Existing independent scripts retained')
+        print('PASS: Marks table unchanged')
+        print('PASS: Marks row code unchanged')
+        print('PASS: Other modules unchanged')
+        print('PASS: No demo students added')
+        print('PASS: No deployment')
+        CCEFIX
+
+    - name: Upload complete teacher website test
+      if: ${{ inputs.publish == 'no' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: DNYANADA-Teacher-Integrated-CCE-Test
+        path: release-teacher/public/
+        if-no-files-found: error
+
     - name: Publish Teacher website
+    
       if: ${{ inputs.publish == 'yes' }}
       uses: FirebaseExtended/action-hosting-deploy@v0
       with:
