@@ -22,16 +22,15 @@ jobs:
           import base64
           import re
 
-          parts = []
-          for i in range(1, 5):
-              candidates = [
-                  Path(f"part{i}_CCE_Marks_Web_Print_Fix.txt"),
-                  Path(f"part{i}.txt")
-              ]
-              found = [p for p in candidates if p.is_file()]
-              if len(found) != 1:
-                  raise SystemExit(f"Check part {i}: missing or ambiguous")
-              parts.append(found[0])
+          parts = [
+              Path(f"part{i}_CCE_Marks_Web_Print_Fix.txt")
+              for i in range(1, 5)
+          ]
+
+          for p in parts:
+              if not p.is_file():
+                  raise SystemExit(f"Missing file: {p}")
+              print("Found:", p.name)
 
           source = b"".join(p.read_bytes() for p in parts)
 
@@ -40,7 +39,7 @@ jobs:
           matches = re.findall(pattern, source)
 
           if len(matches) != 1:
-              raise SystemExit("CCE source not uniquely found")
+              raise SystemExit(f"CCE matches found: {len(matches)}")
 
           cce = base64.b64decode(matches[0][1], validate=True)
 
