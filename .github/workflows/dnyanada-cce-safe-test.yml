@@ -24,6 +24,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p safe-test
+
           cat \
             part1_CCE_Marks_Web_Print_Fix.txt \
             part2_CCE_Marks_Web_Print_Fix.txt \
@@ -31,14 +32,14 @@ jobs:
             part4_CCE_Marks_Web_Print_Fix.txt \
             > safe-test/original.html
 
-      - name: Apply CCE notes safe patch
+      - name: Apply all three CCE fixes
         run: |
-          python3 cce_notes_safe_patch.py \
+          python3 cce_final_three_fixes.py \
             safe-test/original.html \
             DNYANADA_Class_1_to_3_Subjectwise_Notes-1.html \
             safe-test/patched.html
 
-      - name: Verify and prepare offline test
+      - name: Verify original code and prepare demo
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -46,8 +47,6 @@ jobs:
           import re
           import json
           import subprocess
-
-          marker = "DN_CCE_PRIMARY_NOTES_20261203_V1"
 
           a = Path("safe-test/original.html").read_bytes()
           b = Path("safe-test/patched.html").read_bytes()
@@ -65,11 +64,21 @@ jobs:
           assert a[:x.start(2)] == b[:y.start(2)]
           assert a[x.end(2):] == b[y.end(2):]
 
+          original = base64.b64decode(
+              x.group(2), validate=True
+          ).decode("utf-8")
+
           cce = base64.b64decode(
               y.group(2), validate=True
           ).decode("utf-8")
 
-          assert cce.count(marker) == 1
+          assert cce.count(
+              "DN_CCE_PRIMARY_NOTES_20261203_V1"
+          ) == 1
+
+          assert cce.count(
+              "DN_CCE_FINAL_THREE_FIXES_20261203"
+          ) == 1
 
           data, _ = json.JSONDecoder().raw_decode(
               cce.split("const gyPrimaryNotesV1 = ", 1)[1]
@@ -77,11 +86,43 @@ jobs:
 
           assert len(data) == 7
           assert sum(map(len, data.values())) == 743
+
           assert all(
               len(pair) == 2 and all(pair)
               for rows in data.values()
               for pair in rows
           )
+
+          def extract(source, start, end):
+              assert start in source
+              i = source.index(start)
+              j = source.index(end, i)
+              return source[i:j]
+
+          assert extract(
+              original,
+              "function buildRows(){",
+              "function nums("
+          ) == extract(
+              cce,
+              "function buildRows(){",
+              "function nums("
+          )
+
+          assert extract(
+              original,
+              '<table id="marksTable">',
+              "</table>"
+          ) == extract(
+              cce,
+              '<table id="marksTable">',
+              "</table>"
+          )
+
+          assert "gyFinalNoteLabel" in cce
+          assert "gyFinalStudentGender" in cce
+          assert "gyanadaCCEMarksLabelsV1" in cce
+          assert "gy-final-edit-label" in cce
 
           def check_js(script):
               subprocess.run(
@@ -96,100 +137,26 @@ jobs:
               cce, re.S | re.I
           )
 
-          marked = [s for s in scripts if marker in s]
-          assert len(marked) == 1
-          check_js(marked[0])
+          for marker in [
+              "const gyPrimaryNotesV1 =",
+              "const gyFinalNoteLabels",
+              "gyanadaCCEMarksLabelsV1"
+          ]:
+              found = [
+                  s for s in scripts
+                  if marker in s
+              ]
 
-          opening = '<script id="gy-notes-subject-workflow">'
-          assert cce.count(opening) == 1
+              assert len(found) == 1
+              check_js(found[0])
 
-          start = cce.index(opening) + len(opening)
-          end = cce.index("</script>", start)
+          print("PASS: Original marks table unchanged")
+          print("PASS: Original marks row code unchanged")
+          print("PASS: Other app modules unchanged")
+          print("PASS: Seven subjects and 743 pairs")
+          print("PASS: Three fix scripts syntax")
 
-          script = cce[start:end]
-
-          old = """function options(sub){let result=[];if(typeof descriptiveNotes==='undefined')return result;Object.keys(descriptiveNotes).forEach(k=>{if(cat(k)!==sub)return;(descriptiveNotes[k]||[]).forEach(v=>{let t=String(v?.text||v||'').trim();if(t&&!result.includes(t))result.push(t)})});return result;}"""
-
-          assert script.count(old) == 1
-
-          new = r"""
-          function gyDemoPrimaryPairs(sub){
-            const st=records()[state.roll-1]||{};
-            const grade=gyNWGrade(getClass(st));
-
-            if(!['1','2','3'].includes(grade))return [];
-
-            return typeof gyPrimaryNotesV1!=='undefined'
-              ? (gyPrimaryNotesV1[sub]||[]) : [];
-          }
-
-          function gyDemoPrimaryText(pair){
-            const st=records()[state.roll-1]||{};
-            const gender=String(st.gender||st.sex||'').trim();
-
-            return /मुलगी|मुली|स्त्री|female|girl|^f$/i.test(gender)
-              ? pair[1] : pair[0];
-          }
-
-          function gyDemoNoteLabel(sub,t){
-            const pair=gyDemoPrimaryPairs(sub).find(
-              p=>gyDemoPrimaryText(p)===t
-            );
-
-            return pair
-              ? esc(pair[0])+'<br>'+esc(pair[1])
-              : esc(t);
-          }
-
-          function options(sub){
-            let result=[];
-
-            if(typeof descriptiveNotes==='undefined')
-              return result;
-
-            Object.keys(descriptiveNotes).forEach(k=>{
-              if(cat(k)!==sub)return;
-
-              (descriptiveNotes[k]||[]).forEach(v=>{
-                let t=String(v?.text||v||'').trim();
-
-                if(t&&!result.includes(t))
-                  result.push(t);
-              });
-            });
-
-            const norm=t=>String(t).trim()
-              .replace(/[.।]+$/,'').trim();
-
-            const seen=new Set(result.map(norm));
-
-            gyDemoPrimaryPairs(sub).forEach(pair=>{
-              const text=gyDemoPrimaryText(pair);
-
-              if(!seen.has(norm(text))){
-                seen.add(norm(text));
-                result.push(text);
-              }
-            });
-
-            return result;
-          }
-          """
-
-          script = script.replace(old, new, 1)
-
-          label = "+esc(t)+'</button>'"
-          replacement = "+gyDemoNoteLabel(sub,t)+'</button>'"
-
-          assert script.count(label) == 1
-
-          script = script.replace(label, replacement, 1)
-
-          check_js(script)
-
-          cce = cce[:start] + script + cce[end:]
-
-          demo = """
+          demo = r"""
           (function(){
             if(window.parent!==window)return;
 
@@ -258,7 +225,7 @@ jobs:
             }
 
             function init(){
-              document.title='DEMO - CCE Offline Test';
+              document.title='CCE Final Three Fixes - DEMO';
 
               window.gyClassStudentData=data;
 
@@ -303,27 +270,23 @@ jobs:
 
           check_js(demo)
 
-          pos = cce.lower().rfind("</body>")
-          assert pos >= 0
-
-          cce = (
-              cce[:pos] +
-              "<script>" + demo + "</script>" +
-              cce[pos:]
+          offline = (
+              cce +
+              "\n<script>\n" +
+              demo +
+              "\n</script>\n"
           )
 
-          Path("safe-test/CCE_Offline_Test.html").write_text(
-              cce, encoding="utf-8"
+          Path(
+              "safe-test/CCE_Final_Three_Fixes_Test.html"
+          ).write_text(
+              offline,
+              encoding="utf-8"
           )
 
-          print("PASS: Seven subjects")
-          print("PASS: 743 note pairs")
-          print("PASS: 1486 sentences")
-          print("PASS: Main notes screen patch")
-          print("PASS: 16 demo students")
+          print("PASS: 16 offline demo students")
           print("PASS: Classes 1 to 8")
-          print("PASS: JavaScript syntax")
-          print("PASS: Other modules unchanged")
+          print("PASS: Offline test generated")
           print("PASS: No deployment")
           PY
 
@@ -332,7 +295,7 @@ jobs:
       - name: Upload offline test
         uses: actions/upload-artifact@v4
         with:
-          name: DNYANADA-CCE-Offline-Test
-          path: safe-test/CCE_Offline_Test.html
+          name: DNYANADA-CCE-Final-Three-Fixes-Test
+          path: safe-test/CCE_Final_Three_Fixes_Test.html
           if-no-files-found: error
           
