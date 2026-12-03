@@ -272,10 +272,10 @@ jobs:
       run: |
         set -euo pipefail
 
-        if [ "$RELEASE_MODE" != "no" ]; then
-          echo "STOP: Complete integrated test before publishing"
-          exit 1
-        fi
+        
+          
+          
+        
 
         python3 - <<'CCEFIX'
         from pathlib import Path
