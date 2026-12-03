@@ -1,0 +1,149 @@
+name: DNYANADA CCE Safe Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Assemble original app
+        run: |
+          set -euo pipefail
+          mkdir -p safe-test
+
+          cat \
+            part1_CCE_Marks_Web_Print_Fix.txt \
+            part2_CCE_Marks_Web_Print_Fix.txt \
+            part3_CCE_Marks_Web_Print_Fix.txt \
+            part4_CCE_Marks_Web_Print_Fix.txt \
+            > safe-test/original.html
+
+      - name: Apply CCE notes safe patch
+        run: |
+          python3 cce_notes_safe_patch.py \
+            safe-test/original.html \
+            DNYANADA_Class_1_to_3_Subjectwise_Notes-1.html \
+            safe-test/patched.html
+
+      - name: Verify CCE and preserve other modules
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from html.parser import HTMLParser
+          import base64
+          import re
+          import json
+          import subprocess
+
+          marker = "DN_CCE_PRIMARY_NOTES_20261203_V1"
+
+          a = Path("safe-test/original.html").read_bytes()
+          b = Path("safe-test/patched.html").read_bytes()
+
+          rx = rb"""(?<![\w$])(?:["']cceFrame["']|cceFrame)\s*:\s*(["'])([A-Za-z0-9+/=]+)\1"""
+
+          def locate(source):
+              matches = list(re.finditer(rx, source))
+              assert len(matches) == 1
+              return matches[0]
+
+          x = locate(a)
+          y = locate(b)
+
+          assert a[:x.start(2)] == b[:y.start(2)]
+          assert a[x.end(2):] == b[y.end(2):]
+
+          cce = base64.b64decode(
+              y.group(2), validate=True
+          ).decode("utf-8")
+
+          assert cce.count(marker) == 1
+
+          m = re.search(
+              r"const gyPrimaryNotesV1 = (.*?);",
+              cce
+          )
+          assert m is not None
+
+          data, _ = json.JSONDecoder().raw_decode(
+              cce.split("const gyPrimaryNotesV1 = ", 1)[1]
+          )
+
+          assert len(data) == 7
+          assert sum(map(len, data.values())) == 743
+          assert all(
+              len(pair) == 2 and all(pair)
+              for rows in data.values()
+              for pair in rows
+          )
+
+          class Scripts(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.active = False
+                  self.items = []
+
+              def handle_starttag(self, tag, attrs):
+                  if tag == "script":
+                      self.active = True
+                      self.items.append("")
+
+              def handle_data(self, text):
+                  if self.active:
+                      self.items[-1] += text
+
+              def handle_endtag(self, tag):
+                  if tag == "script":
+                      self.active = False
+
+          parser = Scripts()
+          parser.feed(cce)
+
+          scripts = [
+              s for s in parser.items if marker in s
+          ]
+          assert len(scripts) == 1
+
+          js = Path("safe-test/cce-check.js")
+          js.write_text(scripts[0], encoding="utf-8")
+
+          subprocess.run(
+              ["node", "--check", str(js)],
+              check=True
+          )
+
+          Path("safe-test/CCE_Offline_Test.html").write_text(
+              cce, encoding="utf-8"
+          )
+
+          print("PASS: 7 subjects")
+          print("PASS: 743 note pairs")
+          print("PASS: 1486 gender-specific sentences")
+          print("PASS: JavaScript syntax")
+          print("PASS: Other modules unchanged")
+          print("PASS: No deployment")
+          PY
+
+          git diff --exit-code HEAD
+
+      - name: Upload offline test
+        uses: actions/upload-artifact@v4
+        with:
+          name: DNYANADA-CCE-Offline-Test
+          path: safe-test/CCE_Offline_Test.html
+          if-no-files-found: error
+          
