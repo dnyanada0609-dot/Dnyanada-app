@@ -1,0 +1,111 @@
+name: DNYANADA CCE Preview Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download verified teacher build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          RUN_ID=$(gh run list \
+            --workflow dnyanada-final-hosting-release.yml \
+            --branch main \
+            --status success \
+            --limit 1 \
+            --json databaseId \
+            --jq '.[0].databaseId')
+
+          test -n "$RUN_ID"
+          test "$RUN_ID" != "null"
+
+          mkdir -p preview-teacher/public
+
+          gh run download "$RUN_ID" \
+            --name DNYANADA-Teacher-Integrated-CCE-Test \
+            --dir preview-teacher/public
+
+      - name: Verify preview candidate
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import json
+          import base64
+          import re
+
+          p = Path('preview-teacher/public/index.html')
+          s = p.read_text(encoding='utf-8')
+
+          m = re.findall(
+              r'<script\b[^>]*\bid="dn-payload"[^>]*>([A-Za-z0-9+/=]+)</script>',
+              s
+          )
+
+          assert len(m) == 1
+
+          payload = base64.b64decode(m[0]).decode()
+
+          frames = re.findall(
+              r'\bcceFrame:\s*"([A-Za-z0-9+/=]+)"',
+              payload
+          )
+
+          assert len(frames) == 1
+
+          cce = base64.b64decode(frames[0]).decode()
+
+          for marker in [
+              'DN_CCE_STABLE_NOTES_20261126',
+              'DN_CCE_FINAL_THREE_FIXES_20261203',
+              'DN_CCE_CUM_ID_20261126_V1'
+          ]:
+              assert marker in cce, marker
+
+          assert 'CCE Final Three Fixes - DEMO' not in cce
+
+          config = json.loads(
+              Path('firebase.teacher.json').read_text()
+          )['hosting']
+
+          assert config['site'] == 'dnyanada-app-1df67'
+
+          config['public'] = 'public'
+
+          Path('preview-teacher/firebase.json').write_text(
+              json.dumps({'hosting': config}, indent=2)
+          )
+
+          print('PASS: Integrated CCE candidate')
+          print('PASS: Existing CCE markers retained')
+          print('PASS: Preview configuration ready')
+          PY
+
+      - name: Create temporary preview website
+        id: preview
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DNYANADA }}
+          projectId: dnyanada-app-17c4a
+          channelId: cce-test
+          expires: 1d
+          entryPoint: preview-teacher
+
+      - name: Show preview link
+        env:
+          PREVIEW_URL: ${{ steps.preview.outputs.urls }}
+        run: |
+          echo "Preview URL: $PREVIEW_URL"
+          echo "Preview URL: $PREVIEW_URL" >> "$GITHUB_STEP_SUMMARY"
