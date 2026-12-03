@@ -24,7 +24,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p safe-test
-
           cat \
             part1_CCE_Marks_Web_Print_Fix.txt \
             part2_CCE_Marks_Web_Print_Fix.txt \
@@ -39,11 +38,10 @@ jobs:
             DNYANADA_Class_1_to_3_Subjectwise_Notes-1.html \
             safe-test/patched.html
 
-      - name: Verify CCE and preserve other modules
+      - name: Verify and prepare offline test
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          from html.parser import HTMLParser
           import base64
           import re
           import json
@@ -73,12 +71,6 @@ jobs:
 
           assert cce.count(marker) == 1
 
-          m = re.search(
-              r"const gyPrimaryNotesV1 = (.*?);",
-              cce
-          )
-          assert m is not None
-
           data, _ = json.JSONDecoder().raw_decode(
               cce.split("const gyPrimaryNotesV1 = ", 1)[1]
           )
@@ -91,48 +83,245 @@ jobs:
               for pair in rows
           )
 
-          class Scripts(HTMLParser):
-              def __init__(self):
-                  super().__init__()
-                  self.active = False
-                  self.items = []
+          def check_js(script):
+              subprocess.run(
+                  ["node", "--check"],
+                  input=script,
+                  text=True,
+                  check=True
+              )
 
-              def handle_starttag(self, tag, attrs):
-                  if tag == "script":
-                      self.active = True
-                      self.items.append("")
+          scripts = re.findall(
+              r'<script\b[^>]*>(.*?)</script\s*>',
+              cce, re.S | re.I
+          )
 
-              def handle_data(self, text):
-                  if self.active:
-                      self.items[-1] += text
+          marked = [s for s in scripts if marker in s]
+          assert len(marked) == 1
+          check_js(marked[0])
 
-              def handle_endtag(self, tag):
-                  if tag == "script":
-                      self.active = False
+          opening = '<script id="gy-notes-subject-workflow">'
+          assert cce.count(opening) == 1
 
-          parser = Scripts()
-          parser.feed(cce)
+          start = cce.index(opening) + len(opening)
+          end = cce.index("</script>", start)
 
-          scripts = [
-              s for s in parser.items if marker in s
-          ]
-          assert len(scripts) == 1
+          script = cce[start:end]
 
-          js = Path("safe-test/cce-check.js")
-          js.write_text(scripts[0], encoding="utf-8")
+          old = """function options(sub){let result=[];if(typeof descriptiveNotes==='undefined')return result;Object.keys(descriptiveNotes).forEach(k=>{if(cat(k)!==sub)return;(descriptiveNotes[k]||[]).forEach(v=>{let t=String(v?.text||v||'').trim();if(t&&!result.includes(t))result.push(t)})});return result;}"""
 
-          subprocess.run(
-              ["node", "--check", str(js)],
-              check=True
+          assert script.count(old) == 1
+
+          new = r"""
+          function gyDemoPrimaryPairs(sub){
+            const st=records()[state.roll-1]||{};
+            const grade=gyNWGrade(getClass(st));
+
+            if(!['1','2','3'].includes(grade))return [];
+
+            return typeof gyPrimaryNotesV1!=='undefined'
+              ? (gyPrimaryNotesV1[sub]||[]) : [];
+          }
+
+          function gyDemoPrimaryText(pair){
+            const st=records()[state.roll-1]||{};
+            const gender=String(st.gender||st.sex||'').trim();
+
+            return /मुलगी|मुली|स्त्री|female|girl|^f$/i.test(gender)
+              ? pair[1] : pair[0];
+          }
+
+          function gyDemoNoteLabel(sub,t){
+            const pair=gyDemoPrimaryPairs(sub).find(
+              p=>gyDemoPrimaryText(p)===t
+            );
+
+            return pair
+              ? esc(pair[0])+'<br>'+esc(pair[1])
+              : esc(t);
+          }
+
+          function options(sub){
+            let result=[];
+
+            if(typeof descriptiveNotes==='undefined')
+              return result;
+
+            Object.keys(descriptiveNotes).forEach(k=>{
+              if(cat(k)!==sub)return;
+
+              (descriptiveNotes[k]||[]).forEach(v=>{
+                let t=String(v?.text||v||'').trim();
+
+                if(t&&!result.includes(t))
+                  result.push(t);
+              });
+            });
+
+            const norm=t=>String(t).trim()
+              .replace(/[.।]+$/,'').trim();
+
+            const seen=new Set(result.map(norm));
+
+            gyDemoPrimaryPairs(sub).forEach(pair=>{
+              const text=gyDemoPrimaryText(pair);
+
+              if(!seen.has(norm(text))){
+                seen.add(norm(text));
+                result.push(text);
+              }
+            });
+
+            return result;
+          }
+          """
+
+          script = script.replace(old, new, 1)
+
+          label = "+esc(t)+'</button>'"
+          replacement = "+gyDemoNoteLabel(sub,t)+'</button>'"
+
+          assert script.count(label) == 1
+
+          script = script.replace(label, replacement, 1)
+
+          check_js(script)
+
+          cce = cce[:start] + script + cce[end:]
+
+          demo = """
+          (function(){
+            if(window.parent!==window)return;
+
+            const names=[
+              ['आदित्य','सई'],
+              ['अथर्व','स्वराली'],
+              ['आरव','अन्वी'],
+              ['ओंकार','समीक्षा'],
+              ['रोहन','सानिका'],
+              ['साहिल','श्रेया'],
+              ['समर्थ','आराध्या'],
+              ['संकेत','वैष्णवी']
+            ];
+
+            const students=[];
+
+            names.forEach((pair,i)=>{
+              pair.forEach((name,j)=>{
+                const grade=String(i+1);
+                const id='DEMO-'+grade+'-'+(j+1);
+
+                students.push({
+                  id:id,
+                  grNumber:id,
+                  grNo:id,
+                  name:name,
+                  studentName:name,
+                  className:grade,
+                  class:grade,
+                  grade:grade,
+                  gender:j===0?'मुलगा':'मुलगी',
+                  attendanceNo:String(j+1),
+                  attendanceSerial:String(j+1),
+                  roll:String(j+1)
+                });
+              });
+            });
+
+            const classes=[
+              '1','2','3','4','5','6','7','8'
+            ];
+
+            const profile={
+              name:'नमुना शिक्षक',
+              teacherName:'नमुना शिक्षक',
+              schoolName:'नमुना प्राथमिक शाळा',
+              school:'नमुना प्राथमिक शाळा',
+              classes:classes,
+              year:'2026-27',
+              academicYear:'2026-27'
+            };
+
+            const data={
+              students:students,
+              classes:classes,
+              teacher:profile
+            };
+
+            function send(type,payload){
+              window.dispatchEvent(
+                new MessageEvent('message',{
+                  data:{type:type,...payload},
+                  source:window
+                })
+              );
+            }
+
+            function init(){
+              document.title='DEMO - CCE Offline Test';
+
+              window.gyClassStudentData=data;
+
+              send(
+                'GYANADA_STUDENT_DATA',
+                {data:data}
+              );
+
+              send(
+                'GYANADA_TEACHER_PROFILE',
+                {profile:profile}
+              );
+
+              send(
+                'GYANADA_CCE_SYNC',
+                {school:profile}
+              );
+
+              const banner=document.createElement('div');
+
+              banner.textContent=
+                'केवळ चाचणीसाठी - १६ काल्पनिक विद्यार्थी';
+
+              banner.style.cssText=
+                'background:#fff3cd;color:#664d03;'+
+                'padding:10px;text-align:center;'+
+                'font-weight:bold;';
+
+              document.body.prepend(banner);
+            }
+
+            if(document.readyState==='loading'){
+              document.addEventListener(
+                'DOMContentLoaded',
+                ()=>setTimeout(init,500)
+              );
+            }else{
+              setTimeout(init,500);
+            }
+          })();
+          """
+
+          check_js(demo)
+
+          pos = cce.lower().rfind("</body>")
+          assert pos >= 0
+
+          cce = (
+              cce[:pos] +
+              "<script>" + demo + "</script>" +
+              cce[pos:]
           )
 
           Path("safe-test/CCE_Offline_Test.html").write_text(
               cce, encoding="utf-8"
           )
 
-          print("PASS: 7 subjects")
+          print("PASS: Seven subjects")
           print("PASS: 743 note pairs")
-          print("PASS: 1486 gender-specific sentences")
+          print("PASS: 1486 sentences")
+          print("PASS: Main notes screen patch")
+          print("PASS: 16 demo students")
+          print("PASS: Classes 1 to 8")
           print("PASS: JavaScript syntax")
           print("PASS: Other modules unchanged")
           print("PASS: No deployment")
