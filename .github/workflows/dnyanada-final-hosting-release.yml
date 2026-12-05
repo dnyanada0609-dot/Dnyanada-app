@@ -77,6 +77,7 @@ jobs:
         python3 dnyanada_account_isolation.py
         python3 dnyanada_poshan_18_fix.py
         python3 dnyanada_poshan_decimal_fix.py
+        python3 dnyanada_poshan_demand_pulses_fix.py
         cp dnyanada_cloud_backup.js www/dnyanada_cloud_backup.js
         python3 - <<'VERIFY'
         from pathlib import Path
@@ -238,6 +239,7 @@ jobs:
         assert 'DN_CCE_CUM_ID_20261126_V1' in h
         assert 'DN_CCE_CUM_ID_20261126_V1' in module('cceFrame')
         h=module('poshanFrame'); assert 'लिटरचे किलोग्रॅममध्ये रूपांतर केले आहे का?' in h
+        assert all(x in h for x in ('DN_POSHAN_DEMAND_MULTI_20261205_V1','DN_POSHAN_DECIMAL_20261201_V1','data-dn-pulse','function balanceAtDate(')), 'Poshan update missing'
         assert 'तेलाचे किलोग्रॅममध्ये रूपांतर करूनच सदर माहिती भरा.' in h
         assert all(x not in h for x in ('OIL_KG_PER_LITRE','oilToKg','oilToLitres'))
         a=Path('DNYANADA_Admin_Panel_Consolidated.html').read_text(encoding='utf-8')
