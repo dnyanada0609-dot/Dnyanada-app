@@ -1,0 +1,318 @@
+name: DNYANADA Poshan Demand and Pulses Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Prepare HTML using existing release sequence
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import textwrap
+          import subprocess
+
+          p = Path(
+              '.github/workflows/dnyanada-final-hosting-release.yml'
+          )
+
+          lines = p.read_text(encoding='utf-8').splitlines()
+
+          start = lines.index(
+              '    - name: Prepare teacher website and verify CCE repair'
+          )
+
+          if lines[start + 1] != '      run: |':
+              raise SystemExit('STOP: Release workflow format mismatch')
+
+          end = lines.index(
+              '        python3 dnyanada_poshan_18_fix.py',
+              start + 2
+          )
+
+          block = lines[start + 2:end + 1]
+          script = textwrap.dedent('\n'.join(block)) + '\n'
+
+          required = [
+              'python3 dnyanada_login_cloud_fix.py',
+              'python3 dnyanada_inject_gate.py',
+              'python3 dnyanada_sanchayi_11page_print_fix.py',
+              'python3 dnyanada_sanchayi_print_v2.py',
+              'python3 dnyanada_account_isolation.py',
+              'python3 dnyanada_poshan_18_fix.py'
+          ]
+
+          positions = [script.index(x) for x in required]
+
+          if positions != sorted(positions):
+              raise SystemExit('STOP: Patch order mismatch')
+
+          if 'firebase deploy' in script:
+              raise SystemExit('STOP: Deployment command detected')
+
+          target = Path('/tmp/dn-poshan-prepare.sh')
+          target.write_text(script, encoding='utf-8')
+
+          subprocess.run(
+              ['bash', str(target)],
+              check=True
+          )
+
+          print('OK: Existing release preparation completed')
+          PY
+
+      - name: Apply Poshan Decimal Fix
+        run: |
+          set -euo pipefail
+          python3 -m py_compile dnyanada_poshan_decimal_fix.py
+          python3 dnyanada_poshan_decimal_fix.py
+          python3 -m py_compile dnyanada_poshan_demand_pulses_fix.py
+          python3 dnyanada_poshan_demand_pulses_fix.py
+
+      - name: Verify nutrition and security markers
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import base64
+
+          s = Path('www/index.html').read_text(encoding='utf-8')
+
+          assert 'function checkMembership(' in s
+          assert 'source:"server"' in s
+          assert 'dn_uid_v1:' in s
+
+          matches = re.findall(
+              r'<script\b[^>]*\bid="dn-payload"[^>]*>([A-Za-z0-9+/=]+)</script>',
+              s
+          )
+
+          assert len(matches) == 1
+
+          body = base64.b64decode(
+              matches[0], validate=True
+          ).decode()
+
+          def module(name):
+              hits = re.findall(
+                  r'\b' + name + r':\s*"([A-Za-z0-9+/=]+)"',
+                  body
+              )
+              assert len(hits) == 1, name
+              return base64.b64decode(
+                  hits[0], validate=True
+              ).decode()
+
+          h = module('poshanFrame')
+
+          assert 'DN_POSHAN_18_SLOTS_20261130_V1' in h
+          assert 'DN_POSHAN_DECIMAL_20261201_V1' in h
+          assert 'grainDecimals18' in h
+          assert 'function dnRound(' in h
+          assert 'function dnUsed(' in h
+          assert 'DN_POSHAN_DEMAND_MULTI_20261205_V1' in h
+          assert 'data-dn-pulse' in h
+          assert 'function dnSelectedPulses(' in h
+          assert 'function balanceAtDate(' in h
+          assert 'gyanada_grain_demand_v1' in h
+
+          assert 'DN_POSHAN_18_SLOTS_20261130_V1' in module(
+              'centerPoshanFrame'
+          )
+
+          Path('/tmp/dn-poshan-module.html').write_text(
+              h, encoding='utf-8'
+          )
+
+          print('OK: Nutrition decimal markers verified')
+          print('OK: Account isolation markers retained')
+          print('OK: Membership gate markers retained')
+          PY
+
+      - name: Test exact decimal calculations
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          h = Path('/tmp/dn-poshan-module.html').read_text(
+              encoding='utf-8'
+          )
+
+          start = h.index('function dnParse(value){')
+          end = h.index('function grainCount(value){', start)
+
+          helper = h[start:end]
+
+          tests = r'''
+          const assert = require('node:assert/strict');
+
+          var dnPrecisionWriting = false;
+          const storageKey = 'test-only';
+
+          const s = {
+            grainDecimals18: {}
+          };
+
+          const localStorage = {
+            getItem: () => null
+          };
+
+          const dnKeys = [
+            'तांदूळ',
+            'जिरे',
+            'मोहरी',
+            'हळद',
+            'मिरची'
+          ];
+
+          function dnKey(name){return name;}
+
+          assert.equal(dnAdd('0.1','0.2'),'0.3');
+
+          assert.equal(
+            dnAdd('12.123456','0.000001'),
+            '12.123457'
+          );
+
+          assert.equal(
+            dnSub('10.12345','0.12345'),
+            '10'
+          );
+
+          assert.equal(
+            dnMul('0.00015','123'),
+            '0.01845'
+          );
+
+          assert.equal(
+            dnAdd('1.123456789','0.000000001'),
+            '1.12345679'
+          );
+
+          assert.equal(dnRound('1.234567',0),'1');
+          assert.equal(dnRound('1.234567',1),'1.2');
+          assert.equal(dnRound('1.234567',2),'1.23');
+          assert.equal(dnRound('1.234567',3),'1.235');
+          assert.equal(dnRound('1.234567',4),'1.2346');
+          assert.equal(dnRound('1.234567',5),'1.23457');
+
+          assert.equal(dnRound('0.000005',5),'0.00001');
+
+          assert.equal(grainDecimalPlaces('तांदूळ'),3);
+          assert.equal(grainDecimalPlaces('जिरे'),5);
+          assert.equal(grainDecimalPlaces('मोहरी'),5);
+          assert.equal(grainDecimalPlaces('हळद'),5);
+          assert.equal(grainDecimalPlaces('मिरची'),4);
+
+          for(let d=0;d<=5;d++){
+            s.grainDecimals18['तांदूळ']=d;
+            assert.equal(grainDecimalPlaces('तांदूळ'),d);
+          }
+
+          assert.equal(
+            grainQuantityBalance(
+              '10.123456',
+              '2.123456',
+              '0.123456',
+              'तांदूळ'
+            ),
+            '12.12346'
+          );
+
+          assert.equal(
+            grainQuantityUse(
+              '10',
+              '100',
+              '0.00015',
+              'जिरे'
+            ),
+            '0.15000'
+          );
+
+          assert.equal(
+            dnNonneg('-0.00001'),
+            '0'
+          );
+
+          assert.equal(dnParse('abc'),null);
+
+          console.log('PASS: Exact decimal addition');
+          console.log('PASS: Exact decimal subtraction');
+          console.log('PASS: Exact decimal multiplication');
+          console.log('PASS: Precision from 0 to 5');
+          console.log('PASS: Grain balance calculation');
+          console.log('PASS: Grain consumption calculation');
+          console.log('PASS: Original calculation precision');
+          '''
+
+          Path('/tmp/dn-decimal-test.js').write_text(
+              helper + '\n' + tests,
+              encoding='utf-8'
+          )
+          PY
+
+          node --check /tmp/dn-decimal-test.js
+          node /tmp/dn-decimal-test.js
+
+      - name: Test pulse selection and demand calculations
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          h = Path('/tmp/dn-poshan-module.html').read_text(encoding='utf-8')
+          def region(a,b,start=0):
+              i=h.index(a,start)
+              return h[i:h.index(b,i)]
+          dec=region('function dnParse(value){','function grainCount(value){')
+          pulse=region('function dnSelectedPulses(', '// निवडलेल्या कडधान्याचे नाव')
+          compute=region('function compute(e)', 'function costTable(')
+          d=h.rindex('function demandTab(){')
+          raw=region(' const row=(b,g,k)', ' const shown=',d)
+          total=region(' const total=(b,k)', 'function balanceAtDate(',d)
+          prefix="\nconst assert=require('node:assert/strict');\nconst groups=['1 ते 5','6 ते 8'];\nconst dnKeys=['तांदूळ','मुगडाळ','तूरडाळ','मसूरडाळ'];\nconst localStorage={getItem:()=>null};\nconst storageKey='test';\nconst s={rates:{'1 ते 5':{'तांदूळ':'0.1','मुगडाळ':'0.02','तूरडाळ':'0.03'},'6 ते 8':{'तांदूळ':'0.15'}},prices:{},grainDecimals18:{}};\nconst dnKey=x=>x==='मूगडाळ'?'मुगडाळ':String(x||'');\nconst dnLabel=x=>x,dnActive=x=>!!x,dnRate=(g,k)=>s.rates[g][k]??'';\nconst rates=g=>s.rates[g],n=v=>Math.max(0,Number(v)||0);\n"
+          middle="\nconst e={group:groups[0],beneficiaries:50,pulse:'मूगडाळ',extra:'',spices:[]};\nassert.deepEqual(compute(e).map(x=>[x.registerName,x.qty]),[['तांदूळ','5'],['मुगडाळ','1']]);\nassert.deepEqual(compute({...e,pulses:['मुगडाळ','तूरडाळ','मुगडाळ']}).map(x=>[x.registerName,x.qty]),[['तांदूळ','5'],['मुगडाळ','1'],['तूरडाळ','1.5']]);\nassert.deepEqual(compute({...e,pulses:[]}).map(x=>x.registerName),['तांदूळ']);\nlet mode='both';const groupsShown=()=>mode==='both'?groups:[groups[mode==='first'?0:1]];\nconst rowKey=(g,k)=>g+'|'+k;\n"
+          suffix="\nconst b={values:{[rowKey(groups[0],'तांदूळ')]:{previous:'25.1234'},[rowKey(groups[1],'तांदूळ')]:{previous:'5'}},days:{[groups[0]]:'20',[groups[1]]:'20'},beneficiaries:{[groups[0]]:'50',[groups[1]]:'10'},totals:{}};\nassert.equal(raw(b,groups[0],'तांदूळ').plates,'1000');\nassert.equal(raw(b,groups[0],'तांदूळ').required,'100');\nassert.equal(raw(b,groups[0],'तांदूळ').net,'74.8766');\nassert.equal(total(b,'तांदूळ'),'99.8766');\nmode='first';assert.equal(total(b,'तांदूळ'),'74.8766');\nmode='second';assert.equal(total(b,'तांदूळ'),'25');\nb.values[rowKey(groups[0],'तांदूळ')].plates='200';\nassert.equal(raw(b,groups[0],'तांदूळ').required,'20');\nassert.equal(raw(b,groups[0],'तांदूळ').net,'0');\nb.values[rowKey(groups[0],'तांदूळ')].net='12.4567';\nassert.equal(raw(b,groups[0],'तांदूळ').net,'12.4567');\nconsole.log('PASS: legacy pulse, multiple pulses, deduplication, clear selection, exact demand and group totals, overrides');\n"
+          Path('/tmp/dn-demand-pulses-test.js').write_text(prefix+dec+pulse+compute+middle+raw+total+suffix,encoding='utf-8')
+          PY
+          node --check /tmp/dn-demand-pulses-test.js
+          node /tmp/dn-demand-pulses-test.js
+
+      - name: Safe Test Completed
+        run: |
+          echo "All preliminary checks passed."
+          echo "Decimal calculation tests passed."
+          echo "Firebase deployment NOT performed."
+      - name: Export Poshan Test HTML
+        run: |
+          cp /tmp/dn-poshan-module.html poshan-test.html
+
+      - name: Upload Poshan Test HTML
+        uses: actions/upload-artifact@v4
+        with:
+          name: DNYANADA-Poshan-Demand-Pulses-Test
+          path: poshan-test.html
+          if-no-files-found: error
+          retention-days: 1
+          
