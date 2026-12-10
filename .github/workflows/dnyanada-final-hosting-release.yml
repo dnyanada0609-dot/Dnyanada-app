@@ -418,6 +418,13 @@ jobs:
         print('PASS: No demo students added')
         print('PASS: No deployment')
         CCEFIX
+    - name: Integrate final login design
+      run: |
+        set -euo pipefail
+        python3 dnyanada_login_design_final.py release-teacher/public/index.html
+        grep -q 'DN_LOGIN_DESIGN_FINAL_20261210' release-teacher/public/index.html
+        echo "PASS: Final login design integrated"
+
 
     - name: Upload complete teacher website test
       if: ${{ inputs.publish == 'no' }}
