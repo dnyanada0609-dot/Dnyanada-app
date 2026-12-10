@@ -1,0 +1,446 @@
+name: DNYANADA Login Design Test (No Deploy)
+'on':
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dnyanada-login-design-test
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+    - name: Prepare teacher website and verify CCE repair
+      run: |
+        set -euo pipefail
+        mkdir -p www
+        cat \
+          part1_CCE_Marks_Web_Print_Fix.txt \
+          part2_CCE_Marks_Web_Print_Fix.txt \
+          part3_CCE_Marks_Web_Print_Fix.txt \
+          part4_CCE_Marks_Web_Print_Fix.txt \
+          > www/index.html
+
+        python3 dnyanada_login_cloud_fix.py
+        python3 - <<'GATEPATCH'
+        from pathlib import Path
+        p=Path('dnyanada_login_gate.js')
+        s=p.read_text(encoding='utf-8')
+        for old,new in [('  function expiryValid(v) {\n    if (!v) return false;\n\n    let d;\n\n    if (typeof v.toDate === "function") {\n      d = v.toDate();\n    } else if (typeof v === "string") {\n      const m = v.trim().match(\n        /^(\\d{1,2})[/-](\\d{1,2})[/-](\\d{4})$/\n      );\n\n      d = m\n        ? new Date(+m[3], +m[2] - 1, +m[1], 23, 59, 59)\n        : new Date(v);\n    } else {\n      d = new Date(v);\n    }\n\n    return !isNaN(d.getTime()) &&\n           d.getTime() >= Date.now();\n  }\n\n', '  // Match the timestamp schema required by the published Firestore backup rules.\n  function membershipMillis(v) {\n    if (!v || typeof v.toMillis !== "function") return NaN;\n    const ms = v.toMillis();\n    return Number.isFinite(ms) ? ms : NaN;\n  }\n\n  function checkMembership(td, sd, now = Date.now()) {\n    if (td.status !== "active") {\n      throw Error("शिक्षक खाते सक्रिय नाही.");\n    }\n    if (sd.status !== "active") {\n      throw Error("सदस्यत्व सक्रिय नाही.");\n    }\n    const start = membershipMillis(sd.startDate);\n    const expiry = membershipMillis(sd.expiryDate);\n    if (!Number.isFinite(start) || !Number.isFinite(expiry) || start > expiry) {\n      throw Error("सदस्यत्वाच्या तारखा अवैध आहेत. प्रशासकाशी संपर्क साधा.");\n    }\n    if (now < start) throw Error("सदस्यत्व अद्याप सुरू झालेले नाही.");\n    if (now > expiry) throw Error("सदस्यत्वाची मुदत संपली आहे.");\n  }\n\n'), ('    const [t, s] = await timeout(Promise.all([\n      db.collection("teachers").doc(user.uid).get(),\n      db.collection("subscriptions").doc(user.uid).get()\n    ]), 15000);\n\n', '    const [t, s] = await timeout(Promise.all([\n      db.collection("teachers").doc(user.uid).get({source:"server"}),\n      db.collection("subscriptions").doc(user.uid).get({source:"server"})\n    ]), 15000);\n\n'), ('    const td = t.data();\n    const sd = s.data();\n\n    if (field(td, "status") &&\n        norm(field(td, "status")) !== "active") {\n      throw Error("शिक्षक खाते सक्रिय नाही.");\n    }\n\n    if (norm(field(sd, "status")) !== "active") {\n      throw Error("सदस्यत्व सक्रिय नाही.");\n    }\n\n    if (!expiryValid(field(sd, "expiryDate"))) {\n      throw Error(\n        "सदस्यत्वाची मुदत संपली किंवा तारीख अवैध आहे."\n      );\n    }\n\n', '    const td = t.data();\n    const sd = s.data();\n\n    checkMembership(td, sd);\n\n')]:
+            if s.count(old)==1:
+                s=s.replace(old,new,1)
+            elif s.count(new)!=1:
+                raise SystemExit('STOP: login gate mismatch; source must be reviewed')
+        p.write_text(s,encoding='utf-8')
+        print('Membership gate updated in runner only')
+        GATEPATCH
+        node --check dnyanada_login_gate.js
+        python3 dnyanada_inject_gate.py
+        python3 dnyanada_sanchayi_11page_print_fix.py
+        python3 dnyanada_sanchayi_print_v2.py
+
+        python3 - <<'PY'
+        from pathlib import Path
+        p = Path('www/index.html')
+        s = p.read_text(encoding='utf-8')
+        closing = '</body>'
+        pos = s.lower().rfind(closing)
+        if pos < 0:
+            raise SystemExit('STOP: HTML closing body tag missing')
+        tag = '<script src="/dnyanada_cloud_backup.js"></script>\n'
+        if tag not in s:
+            s = s[:pos] + tag + s[pos:]
+        p.write_text(s, encoding='utf-8')
+        if not s.lstrip().lower().startswith('<!doctype html>'):
+            raise SystemExit('STOP: HTML document header missing')
+        if s.lower().count('</body>') < 1 or not s.rstrip().lower().endswith('</html>'):
+            raise SystemExit('STOP: HTML document ending invalid')
+        print('Teacher HTML assembled and guarded injection completed')
+        PY
+
+        python3 dnyanada_account_isolation.py
+        python3 dnyanada_poshan_18_fix.py
+        python3 dnyanada_poshan_decimal_fix.py
+        python3 dnyanada_poshan_demand_pulses_fix.py
+        cp dnyanada_cloud_backup.js www/dnyanada_cloud_backup.js
+        python3 - <<'VERIFY'
+        from pathlib import Path
+        import base64,re
+        s=Path('www/index.html').read_text(encoding='utf-8')
+        assert 'function checkMembership(' in s and 'source:"server"' in s, 'Membership gate missing'
+        assert 'dn_uid_v1:' in s and 'window.__dnOpen' in s, 'Account scope missing'
+        m=re.findall(r'<script\b[^>]*\bid="dn-payload"[^>]*>([A-Za-z0-9+/=]+)</script>',s)
+        assert len(m)==1
+        payload=base64.b64decode(m[0],validate=True).decode()
+        for name in ('cceFrame','classFrame'):
+            parts=re.findall(r'\b'+name+r':\s*"([A-Za-z0-9+/=]+)"',payload)
+            assert len(parts)==1, name
+            h=base64.b64decode(parts[0],validate=True).decode()
+            assert 'DN_CCE_STABLE_NOTES_20261126' in h, 'CCE repair missing: '+name
+        for name in ('poshanFrame','centerPoshanFrame'):
+            parts=re.findall(r'\b'+name+r':\s*"([A-Za-z0-9+/=]+)"',payload)
+            assert len(parts)==1, name
+            assert 'DN_POSHAN_18_SLOTS_20261130_V1' in base64.b64decode(parts[0],validate=True).decode(), name
+        assert 'scopedBackupV2' in Path('www/dnyanada_cloud_backup.js').read_text()
+        print('Website candidate: membership, UID isolation, CCE stable notes and cloud scope present')
+        VERIFY
+
+        mkdir -p teacher-site
+        cp www/index.html teacher-site/index.html
+        cp www/dnyanada_cloud_backup.js teacher-site/dnyanada_cloud_backup.js
+        cp manifest.json teacher-site/manifest.json
+        python3 -m pip install Pillow
+
+        python3 - <<'PY'
+        from PIL import Image
+        from pathlib import Path
+        img = Image.open("logo.png").convert("RGBA")
+        for size in (192, 512):
+            img.resize((size, size), Image.Resampling.LANCZOS).save(f"teacher-site/icon-{size}.png")
+        p = Path("teacher-site/index.html")
+        s = p.read_text(encoding="utf-8")
+        tag = '<link rel="manifest" href="/manifest.json">'
+        if tag not in s:
+            pos = s.lower().find("</head>")
+            if pos < 0:
+                raise SystemExit("STOP: head tag missing")
+            s = s[:pos] + tag + "\n" + s[pos:]
+        p.write_text(s, encoding="utf-8")
+        print("PWA setup completed")
+        PY
+    - name: Prepare Admin Console registration alternative (Spark)
+      run: |
+        set -euo pipefail
+        python3 dnyanada_admin_dashboard_fix.py
+        python3 - <<'ADMINPATCH'
+        """Run AFTER dnyanada_admin_dashboard_fix.py on a fresh checkout.
+        Spark alternative: Firebase Console creates Auth user; existing Admin Panel registers UID.
+        No credentials in source, no changes to existing records, no client-side sign-up.
+        """
+        from pathlib import Path
+        import re
+
+
+        def transform(s):
+            def replace(old, new):
+                nonlocal s
+                if s.count(old) != 1:
+                    raise SystemExit('STOP: Admin source mismatch: '+old[:80])
+                s = s.replace(old, new, 1)
+            for marker in ('id="countTotal"', 'annualFee=222', 'id="newEmail"', 'mustChangePassword:true'):
+                if marker not in s:
+                    raise SystemExit('STOP: Run the existing dashboard patch first: '+marker)
+            start = s.index('<section class="editor"><h2>नवीन शिक्षक लॉगिन तयार करा</h2>')
+            end = s.index('</section>', start)+len('</section>')
+            if 'id="newPassword"' not in s[start:end] or 'id="addTeacher"' not in s[start:end]:
+                raise SystemExit('STOP: Account form not recognized')
+            s = s[:start]+'''<section class="editor"><h2>नवीन शिक्षक नोंदणी — सुरक्षित Console पद्धत</h2>
+        <p class="muted">प्रथम अधिकृत Firebase Console मध्ये Authentication → Users → Add user वापरून शिक्षकाचे खाते तयार करा. मजबूत, यादृच्छिक प्रारंभिक पासवर्ड शिक्षकाला देऊ नका किंवा येथे साठवू नका. त्या खात्याचा UID व ईमेल Console मधून तपासून खाली भरा. शिक्षक स्वतःच्या ईमेलवरील पासवर्ड रीसेट लिंक वापरून आपला पासवर्ड ठरवेल.</p>
+        <p><a href="https://console.firebase.google.com/project/dnyanada-app-17c4a/authentication/users" target="_blank" rel="noopener noreferrer">Firebase Authentication Users उघडा</a></p>
+        <label for="newUid">Firebase Authentication UID</label><input id="newUid" autocomplete="off" maxlength="128" required>
+        <label for="newEmail">शिक्षकाचा ईमेल (लॉगिन आयडी)</label><input id="newEmail" type="email" autocomplete="off" required>
+        <label for="newName">शिक्षकाचे नाव</label><input id="newName" maxlength="120" required>
+        <label for="newMobile">मोबाईल (ऐच्छिक)</label><input id="newMobile" type="tel" inputmode="numeric" maxlength="10">
+        <button id="addTeacher">शिक्षकाची नोंद करा (निष्क्रिय)</button>
+        <p class="muted">नोंद यशस्वी झाल्यावर पासवर्ड रीसेट ईमेलची विनंती होईल. शिक्षकाला प्रत्यक्ष ईमेल प्राप्त झाला आहे का तपासा. पेमेंट पडताळल्यानंतरच सदस्यत्व व खाते सक्रिय करा. या पॅनेलमधून Authentication खाते तयार होत नाही.</p></section>'''+s[end:]
+            fn = r'''async function addTeacher(){
+         if(!authorized||!auth.currentUser)return;
+         const adminUid=auth.currentUser.uid;
+         const uid=$('newUid').value.trim(),email=$('newEmail').value.trim().toLowerCase(),name=$('newName').value.trim(),mobile=$('newMobile').value.trim();
+         if(!/^[A-Za-z0-9_-]{1,128}$/.test(uid)||uid===adminUid){msg('Console मधील योग्य शिक्षक UID भरा.');return;}
+         if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){msg('योग्य ईमेल भरा.');return;}
+         if(!name||name.length>120){msg('शिक्षकाचे योग्य नाव भरा.');return;}
+         if(mobile&&!/^[6-9]\d{9}$/.test(mobile)){msg('योग्य 10 अंकी मोबाईल नंबर भरा.');return;}
+         if(!confirm('UID: '+uid+'\nईमेल: '+email+'\nही दोन्ही मूल्ये Firebase Authentication Console मधील एकाच शिक्षकाच्या खात्याची आहेत आणि प्रारंभिक पासवर्ड शेअर केलेला नाही, याची खात्री आहे का?'))return;
+         const btn=$('addTeacher');btn.disabled=true;let registered=false;
+         try{
+          const ref=db.collection('teachers').doc(uid);
+          await db.runTransaction(async tx=>{
+           if(!authorized||auth.currentUser?.uid!==adminUid)throw Error('Admin खाते बदलले.');
+           const existing=await tx.get(ref);
+           if(existing.exists)throw Error('या UID ची नोंद आधीपासून आहे. ती बदललेली नाही.');
+           tx.set(ref,{name,mobile,email,status:'inactive',onboardingMode:'console-email-reset',createdAt:firebase.firestore.FieldValue.serverTimestamp(),createdBy:adminUid});
+          });
+          registered=true;
+          $('newUid').value='';$('newEmail').value='';$('newName').value='';$('newMobile').value='';
+          if(!authorized||auth.currentUser?.uid!==adminUid)return;
+          try{
+           await auth.sendPasswordResetEmail(email);
+           msg('निष्क्रिय शिक्षक नोंद तयार झाली. पासवर्ड रीसेट ईमेलची विनंती झाली. शिक्षकाला ईमेल मिळाल्याची खात्री करा.');
+          }catch(e){msg('नोंद तयार झाली. ईमेल विनंती अयशस्वी: '+(e.code||e.message)+'; शिक्षकाने लॉगिनवर पासवर्ड विसरलात? वापरावे.');}
+          page=0;cursors=[null];await loadTeachers();
+         }catch(e){msg((registered?'नोंद तयार झाली; पुढील प्रक्रिया अयशस्वी: ':'नोंदणी अयशस्वी: ')+(e.code||e.message));}
+         finally{btn.disabled=false;}
+        }
+        '''
+            s, n = re.subn(r'async function addTeacher\(\)\{.*?(?=async function setTeacher\()',lambda _:fn,s,flags=re.S)
+            if n != 1: raise SystemExit('STOP: addTeacher block missing or duplicated')
+            s, n = re.subn(r'<section class="panel"><p class="muted">महत्त्वाचे:.*?</p></section>(?=</main>)',lambda _:'''<section class="panel"><p class="muted">सुरक्षा: Authentication खाते अधिकृत Firebase Console मधून तयार करा. ही आवृत्ती वापरकर्त्यांच्या सार्वजनिक sign-up बंद करण्याशी सुसंगत आहे; प्रत्यक्ष सेटिंग Firebase Console मध्ये स्वतंत्रपणे तपासा. नवीन शिक्षकाने ईमेल रीसेटद्वारे स्वतःचा पासवर्ड ठरवावा. जुन्या खात्यांसाठी पहिल्या लॉगिनला पासवर्ड बदलल्याचे सर्व्हरवर प्रमाणित करणारी व्यवस्था आणि APK ची अंतिम चाचणी स्वतंत्रपणे आवश्यक आहे. पासवर्ड किंवा गुप्त किल्ल्या येथे साठवू नका. Firebase Security Rules लागू राहतात.</p></section>''',s,flags=re.S)
+            if n!=1: raise SystemExit('STOP: safety notice not found')
+            for banned in ('createUserWithEmailAndPassword','id="newPassword"','dnyanada-teacher-creation'):
+                if banned in s: raise SystemExit('STOP: old account creation remains: '+banned)
+            for required in ('id="countTotal"','annualFee=222','async function setTeacher(','async function setSubscription(','पेमेंट इतिहास','id="newUid"'):
+                if required not in s: raise SystemExit('STOP: preserved control missing: '+required)
+            return s
+
+        if __name__ == '__main__':
+            p=Path('DNYANADA_Admin_Panel_Consolidated.html')
+            source=p.read_text(encoding='utf-8')
+            result=transform(source)
+            p.write_text(result,encoding='utf-8')
+            print('OK: Spark console-based registration candidate; public signup setting not changed')
+
+        ADMINPATCH
+        python3 - <<'ADMINJS'
+        from pathlib import Path
+        import re
+        s=Path('DNYANADA_Admin_Panel_Consolidated.html').read_text(encoding='utf-8')
+        for i,js in enumerate(re.findall(r'<script(?:\s[^>]*)?>(.*?)</script>',s,re.S)):
+            if js.strip(): Path(f'/tmp/dn-admin-{i}.js').write_text(js,encoding='utf-8')
+        ADMINJS
+        for script in /tmp/dn-admin-*.js; do node --check "$script"; done
+    - name: Verify both release sites and prepare Hosting only
+      run: |
+        set -euo pipefail
+        node --check teacher-site/dnyanada_cloud_backup.js
+        python3 - <<'PYVERIFY'
+        import base64, hashlib, json, re, shutil
+        from pathlib import Path
+        s=Path('teacher-site/index.html').read_text(encoding='utf-8')
+        c=Path('teacher-site/dnyanada_cloud_backup.js').read_bytes()
+        assert 'dnyanada_cloud_backup.js?v='+hashlib.sha256(c).hexdigest()[:20] in s
+        assert 'दोन्ही उपकरणांतील माहिती तपासून स्वतंत्र सुरक्षित प्रत' in c.decode()
+        assert 'function checkMembership(' in s and 'source:"server"' in s
+        m=re.findall(r'<script\b[^>]*\bid="dn-payload"[^>]*>([A-Za-z0-9+/=]+)</script>',s)
+        assert len(m)==1
+        p=base64.b64decode(m[0],validate=True).decode()
+        def module(name):
+            x=re.findall(r'\b'+name+r':\s*"([A-Za-z0-9+/=]+)"',p)
+            assert len(x)==1,name
+            return base64.b64decode(x[0],validate=True).decode()
+        h=module('classFrame'); assert 'अतिरिक्त माहिती न भरताही नवीन नमुन्यातील प्रगतीपत्रक तयार करता येईल.' in h
+        assert 'शाळेच्या अधिकृत परवानगीने शैक्षणिक कामासाठी' not in h
+        assert 'DN_CCE_CUM_ID_20261126_V1' in h
+        assert 'DN_CCE_CUM_ID_20261126_V1' in module('cceFrame')
+        h=module('poshanFrame'); assert 'लिटरचे किलोग्रॅममध्ये रूपांतर केले आहे का?' in h
+        assert all(x in h for x in ('DN_POSHAN_DEMAND_MULTI_20261205_V1','DN_POSHAN_DECIMAL_20261201_V1','data-dn-pulse','function balanceAtDate(')), 'Poshan update missing'
+        assert 'तेलाचे किलोग्रॅममध्ये रूपांतर करूनच सदर माहिती भरा.' in h
+        assert all(x not in h for x in ('OIL_KG_PER_LITRE','oilToKg','oilToLitres'))
+        a=Path('DNYANADA_Admin_Panel_Consolidated.html').read_text(encoding='utf-8')
+        assert 'console-email-reset' in a and 'annualFee=222' in a and 'createUserWithEmailAndPassword' not in a
+        # Retain existing hosting configuration; deploy Hosting only, never Auth or database rules.
+        t=json.loads(Path('firebase.teacher.json').read_text())['hosting']
+        b=json.loads(Path('firebase.json').read_text())['hosting']
+        assert isinstance(t,dict) and t.get('site')=='dnyanada-app-1df67' and t.get('public')=='teacher-site'
+        assert isinstance(b,dict) and b.get('public')=='hosting-login' and b.get('site','dnyanada-app-17c4a')=='dnyanada-app-17c4a'
+        assert 'target' not in t and 'target' not in b
+        for folder,config,site in [('release-teacher',t,'dnyanada-app-1df67'),('release-admin',b,'dnyanada-app-17c4a')]:
+            d=Path(folder); d.mkdir(exist_ok=False)
+            old=Path(config['public']); public=d/'public'
+            if old.is_dir(): shutil.copytree(old,public)
+            else: public.mkdir()
+            config=dict(config);config.update(site=site,public='public')
+            if folder=='release-admin':
+                shutil.copy2('DNYANADA_Admin_Panel_Consolidated.html',public/'index.html')
+                # Old teacher URLs on the Admin site lead to the canonical teacher website.
+                # Retain other admin static assets, but remove stale teacher HTML from this site.
+                legacy=public/'teacher'
+                if legacy.is_dir(): shutil.rmtree(legacy)
+                elif legacy.exists(): legacy.unlink()
+                config['redirects']=[{'source':'/teacher','destination':'https://dnyanada-app-1df67.web.app/','type':302},{'source':'/teacher/**','destination':'https://dnyanada-app-1df67.web.app/','type':302}]+config.get('redirects',[])
+            (d/'firebase.json').write_text(json.dumps({'hosting':config},ensure_ascii=False,indent=2))
+            assert (public/'index.html').is_file()
+        print('Both release directories validated; authentication settings and records untouched.')
+        PYVERIFY
+    - name: Integrate final three CCE fixes
+      env:
+        RELEASE_MODE: 'no'
+      run: |
+        set -euo pipefail
+
+        
+          
+          
+        
+
+        python3 - <<'CCEFIX'
+        from pathlib import Path
+        import base64
+        import re
+        import subprocess
+        import tempfile
+        import sys
+
+        p = Path('release-teacher/public/index.html')
+        original = p.read_bytes()
+
+        outer = rb'<script\b[^>]*\bid="dn-payload"[^>]*>([A-Za-z0-9+/=]+)</script>'
+
+        matches = list(re.finditer(outer, original))
+
+        assert len(matches) == 1, 'Payload mismatch'
+
+        m = matches[0]
+
+        payload = base64.b64decode(
+            m.group(1), validate=True
+        )
+
+        inner = rb'\bcceFrame:\s*"([A-Za-z0-9+/=]+)"'
+
+        frames = list(re.finditer(inner, payload))
+
+        assert len(frames) == 1, 'CCE frame mismatch'
+
+        f = frames[0]
+
+        old = base64.b64decode(
+            f.group(1), validate=True
+        )
+
+        markers = [
+            b'DN_CCE_STABLE_NOTES_20261126',
+            b'DN_CCE_CUM_ID_20261126_V1'
+        ]
+
+        for marker in markers:
+            assert marker in old, marker
+
+        with tempfile.TemporaryDirectory() as folder:
+
+            src = Path(folder) / 'original-cce.html'
+            dst = Path(folder) / 'patched-cce.html'
+
+            src.write_bytes(old)
+
+            subprocess.run([
+                sys.executable,
+                'cce_final_three_fixes.py',
+                str(src),
+                'DNYANADA_Class_1_to_3_Subjectwise_Notes-1.html',
+                str(dst)
+            ], check=True)
+
+            new = dst.read_bytes()
+
+            assert src.read_bytes() == old
+
+        for marker in markers:
+            assert old.count(marker) == new.count(marker)
+
+        assert b'DN_CCE_FINAL_THREE_FIXES_20261203' in new
+        assert b'DN_CCE_PRIMARY_NOTES_20261203_V1' in new
+
+        script_rx = rb'<script\b[^>]*>.*?</script\s*>'
+
+        old_scripts = re.findall(
+            script_rx, old, re.S | re.I
+        )
+
+        for script in old_scripts:
+
+            if b'function gyGenderNote(value)' in script:
+                continue
+
+            if b'id="gy-notes-subject-workflow"' in script:
+                continue
+
+            assert script in new, 'Existing script changed'
+
+        def section(data, start, end):
+            i = data.index(start)
+            j = data.index(end, i)
+            return data[i:j]
+
+        assert section(
+            old,
+            b'<table id="marksTable">',
+            b'</table>'
+        ) == section(
+            new,
+            b'<table id="marksTable">',
+            b'</table>'
+        )
+
+        assert section(
+            old,
+            b'function buildRows(){',
+            b'function nums('
+        ) == section(
+            new,
+            b'function buildRows(){',
+            b'function nums('
+        )
+
+        assert b'gyFinalNoteLabel' in new
+        assert b'gyFinalStudentGender' in new
+        assert b'gy-final-edit-label' in new
+        assert b'gyanadaCCEMarksLabelsV1' in new
+
+        assert b'CCE Final Three Fixes - DEMO' not in new
+
+        updated_payload = (
+            payload[:f.start(1)]
+            + base64.b64encode(new)
+            + payload[f.end(1):]
+        )
+
+        result = (
+            original[:m.start(1)]
+            + base64.b64encode(updated_payload)
+            + original[m.end(1):]
+        )
+
+        p.write_bytes(result)
+
+        print('PASS: Three CCE fixes integrated')
+        print('PASS: Existing CCE markers retained')
+        print('PASS: Existing independent scripts retained')
+        print('PASS: Marks table unchanged')
+        print('PASS: Marks row code unchanged')
+        print('PASS: Other modules unchanged')
+        print('PASS: No demo students added')
+        print('PASS: No deployment')
+        CCEFIX
+
+    - name: Apply login design only
+      run: |
+        set -euo pipefail
+        python3 - <<'LOGINUI'
+        from pathlib import Path
+        import base64, hashlib, re
+        p=Path('release-teacher/public/index.html')
+        original=p.read_bytes()
+        marker=b'DN_LOGIN_DESIGN_TEST_20261210'
+        assert marker not in original
+        assert b'checkMembership(' in original and b'dn_uid_v1:' in original
+        assert b'dnyanada-login-gate' in original
+        m=re.search(rb'<script\b[^>]*\bid="dn-payload"[^>]*>([A-Za-z0-9+/=]+)</script>',original)
+        assert m
+        logo=base64.b64encode(Path('logo.png').read_bytes()).decode('ascii')
+        css='\n#dnyanada-login-gate{background:linear-gradient(145deg,#10264c,#174e81 65%,#237da0)!important;display:grid;place-items:center;padding:12px;overflow:auto!important}\n#dnyanada-login-gate .panel{width:min(100%,420px);max-width:420px;margin:auto!important;padding:clamp(12px,3vh,22px)!important;border-radius:24px!important;box-shadow:0 18px 60px #0004!important}\n#dnyanada-login-gate .panel>h2{font-size:20px;text-align:center;margin:8px 0;color:#123b6b}\n#dnyanada-login-gate .dn-brand-logo{display:block;width:70px;height:70px;object-fit:contain;margin:0 auto;border-radius:14px}\n#dnyanada-login-gate h3{font-size:17px;margin:8px 0}#dnyanada-login-gate p{font-size:13px;margin:6px 0}\n#dnyanada-login-gate input{font-size:16px!important;margin:4px 0 9px!important;padding:9px 11px!important}\n#dnyanada-login-gate .dn-pw{position:relative}\n#dnyanada-login-gate .dn-pw input{padding-right:48px!important}\n#dnyanada-login-gate .dn-eye{position:absolute;top:1px;right:2px;margin:0!important;width:43px;height:40px;background:transparent!important;color:#174e81!important;padding:8px!important}\n#dnyanada-login-gate #dn-submit{width:100%;margin:4px 0!important;background:#174e81!important;font-weight:700}\n#dnyanada-login-gate #dn-status{font-size:12px!important;overflow-wrap:anywhere}\n#dnyanada-login-gate #dn-forgot,#dnyanada-login-gate #dn-change-open{font-size:12px!important;padding:8px!important}\n#dnyanada-login-gate .dn-new{width:100%;background:#eaf1f8!important;color:#123b6b!important;font-weight:700}\n@media(max-height:650px){#dnyanada-login-gate .dn-brand-logo{width:48px;height:48px}#dnyanada-login-gate .panel>h2{font-size:17px}#dnyanada-login-gate .panel{padding:12px!important}}\n'
+        js='\n(function(){\n const gate=document.getElementById(\'dnyanada-login-gate\');\n if(!gate||gate.querySelector(\'.dn-brand-logo\'))return;\n const heading=gate.querySelector(\'.panel>h2\');\n const logo=document.createElement(\'img\');logo.className=\'dn-brand-logo\';logo.alt=\'DNYANADA\';logo.src=\'data:image/png;base64,__LOGO__\';heading.before(logo);\n for(const id of [\'dn-password\',\'dn-old\',\'dn-new\',\'dn-confirm\']){\n  const input=document.getElementById(id);if(!input)continue;\n  const wrap=document.createElement(\'div\');wrap.className=\'dn-pw\';input.before(wrap);wrap.append(input);\n  const b=document.createElement(\'button\');b.className=\'dn-eye\';b.type=\'button\';\n  const paint=()=>{const shown=input.type===\'text\';b.setAttribute(\'aria-label\',shown?\'पासवर्ड लपवा\':\'पासवर्ड पहा\');b.setAttribute(\'aria-pressed\',String(shown));b.innerHTML=\'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>\'+(shown?\'<path d="m3 3 18 18"/>\':\'\')+\'</svg>\';};\n  b.onclick=()=>{input.type=input.type===\'password\'?\'text\':\'password\';paint();};paint();wrap.append(b);\n  new MutationObserver(()=>{if(gate.hidden||input.closest(\'[hidden]\')){input.type=\'password\';paint();}}).observe(gate,{attributes:true,attributeFilter:[\'hidden\'],subtree:true});\n }\n const teacher=document.getElementById(\'dn-teacher\');\n const b=document.createElement(\'button\');b.type=\'button\';b.className=\'dn-new\';b.textContent=\'नवीन शिक्षक नोंदणी\';\n const note=document.createElement(\'p\');note.hidden=true;note.setAttribute(\'role\',\'status\');note.textContent=\'स्वयंचलित नोंदणी, डेमो व पेमेंट अद्याप सक्रिय नाहीत. या चाचणीत जुनी लॉगिन व्यवस्था कायम आहे.\';\n b.onclick=()=>{note.hidden=!note.hidden;};teacher.append(b,note);\n})();\n'.replace('__LOGO__',logo)
+        addon=('<style id="dn-login-design-test">'+css+'</style>\n<script>/* DN_LOGIN_DESIGN_TEST_20261210 */\n'+js+'\n</script>\n').encode('utf-8')
+        pos=original.lower().rfind(b'</body>')
+        assert pos>=0
+        new=original[:pos]+addon+original[pos:]
+        assert new[:pos]+new[pos+len(addon):]==original
+        assert m.group(1) == re.search(rb'<script\b[^>]*\bid="dn-payload"[^>]*>([A-Za-z0-9+/=]+)</script>',new).group(1)
+        p.write_bytes(new)
+        Path('/tmp/dn-login-design-test.js').write_text(js,encoding='utf-8')
+        print('PASS: only login UI added; original HTML and payload unchanged; no deployment')
+        LOGINUI
+        node --check /tmp/dn-login-design-test.js
+    - name: Upload login test (no deploy)
+      uses: actions/upload-artifact@v4
+      with:
+        name: DNYANADA-Login-Design-Test
+        path: release-teacher/public/
+        if-no-files-found: error
