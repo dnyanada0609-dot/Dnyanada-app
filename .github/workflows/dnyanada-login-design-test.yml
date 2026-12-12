@@ -265,11 +265,6 @@ jobs:
       run: |
         set -euo pipefail
 
-        
-          
-          
-        
-
         python3 - <<'CCEFIX'
         from pathlib import Path
         import base64
@@ -410,34 +405,48 @@ jobs:
         print('PASS: No deployment')
         CCEFIX
 
-    - name: Apply login design only
+    - name: Apply login design and teacher registration
       run: |
         set -euo pipefail
-        python3 - <<'LOGINUI'
+        cp release-teacher/public/index.html /tmp/dn-before.html
+
+        python3 dnyanada_login_design_final.py release-teacher/public/index.html
+
+        python3 - <<'VERIFYREG'
         from pathlib import Path
-        import base64, hashlib, re
-        p=Path('release-teacher/public/index.html')
-        original=p.read_bytes()
-        marker=b'DN_LOGIN_DESIGN_TEST_20261210'
-        assert marker not in original
-        assert b'checkMembership(' in original and b'dn_uid_v1:' in original
-        assert b'dnyanada-login-gate' in original
-        m=re.search(rb'<script\b[^>]*\bid="dn-payload"[^>]*>([A-Za-z0-9+/=]+)</script>',original)
-        assert m
-        logo=base64.b64encode(Path('logo.png').read_bytes()).decode('ascii')
-        css='\n#dnyanada-login-gate{background:linear-gradient(145deg,#10264c,#174e81 65%,#237da0)!important;display:grid;place-items:center;padding:12px;overflow:auto!important}\n#dnyanada-login-gate .panel{width:min(100%,420px);max-width:420px;margin:auto!important;padding:clamp(12px,3vh,22px)!important;border-radius:24px!important;box-shadow:0 18px 60px #0004!important}\n#dnyanada-login-gate .panel>h2{font-size:20px;text-align:center;margin:8px 0;color:#123b6b}\n#dnyanada-login-gate .dn-brand-logo{display:block;width:70px;height:70px;object-fit:contain;margin:0 auto;border-radius:14px}\n#dnyanada-login-gate h3{font-size:17px;margin:8px 0}#dnyanada-login-gate p{font-size:13px;margin:6px 0}\n#dnyanada-login-gate input{font-size:16px!important;margin:4px 0 9px!important;padding:9px 11px!important}\n#dnyanada-login-gate .dn-pw{position:relative}\n#dnyanada-login-gate .dn-pw input{padding-right:48px!important}\n#dnyanada-login-gate .dn-eye{position:absolute;top:1px;right:2px;margin:0!important;width:43px;height:40px;background:transparent!important;color:#174e81!important;padding:8px!important}\n#dnyanada-login-gate #dn-submit{width:100%;margin:4px 0!important;background:#174e81!important;font-weight:700}\n#dnyanada-login-gate #dn-status{font-size:12px!important;overflow-wrap:anywhere}\n#dnyanada-login-gate #dn-forgot,#dnyanada-login-gate #dn-change-open{font-size:12px!important;padding:8px!important}\n#dnyanada-login-gate .dn-new{width:100%;background:#eaf1f8!important;color:#123b6b!important;font-weight:700}\n@media(max-height:650px){#dnyanada-login-gate .dn-brand-logo{width:48px;height:48px}#dnyanada-login-gate .panel>h2{font-size:17px}#dnyanada-login-gate .panel{padding:12px!important}}\n'
-        js='\n(function(){\n const gate=document.getElementById(\'dnyanada-login-gate\');\n if(!gate||gate.querySelector(\'.dn-brand-logo\'))return;\n const heading=gate.querySelector(\'.panel>h2\');\n const logo=document.createElement(\'img\');logo.className=\'dn-brand-logo\';logo.alt=\'DNYANADA\';logo.src=\'data:image/png;base64,__LOGO__\';heading.before(logo);\n for(const id of [\'dn-password\',\'dn-old\',\'dn-new\',\'dn-confirm\']){\n  const input=document.getElementById(id);if(!input)continue;\n  const wrap=document.createElement(\'div\');wrap.className=\'dn-pw\';input.before(wrap);wrap.append(input);\n  const b=document.createElement(\'button\');b.className=\'dn-eye\';b.type=\'button\';\n  const paint=()=>{const shown=input.type===\'text\';b.setAttribute(\'aria-label\',shown?\'पासवर्ड लपवा\':\'पासवर्ड पहा\');b.setAttribute(\'aria-pressed\',String(shown));b.innerHTML=\'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>\'+(shown?\'<path d="m3 3 18 18"/>\':\'\')+\'</svg>\';};\n  b.onclick=()=>{input.type=input.type===\'password\'?\'text\':\'password\';paint();};paint();wrap.append(b);\n  new MutationObserver(()=>{if(gate.hidden||input.closest(\'[hidden]\')){input.type=\'password\';paint();}}).observe(gate,{attributes:true,attributeFilter:[\'hidden\'],subtree:true});\n }\n const teacher=document.getElementById(\'dn-teacher\');\n const b=document.createElement(\'button\');b.type=\'button\';b.className=\'dn-new\';b.textContent=\'नवीन शिक्षक नोंदणी\';\n const note=document.createElement(\'p\');note.hidden=true;note.setAttribute(\'role\',\'status\');note.textContent=\'स्वयंचलित नोंदणी, डेमो व पेमेंट अद्याप सक्रिय नाहीत. या चाचणीत जुनी लॉगिन व्यवस्था कायम आहे.\';\n b.onclick=()=>{note.hidden=!note.hidden;};teacher.append(b,note);\n})();\n'.replace('__LOGO__',logo)
-        addon=('<style id="dn-login-design-test">'+css+'</style>\n<script>/* DN_LOGIN_DESIGN_TEST_20261210 */\n'+js+'\n</script>\n').encode('utf-8')
-        pos=original.lower().rfind(b'</body>')
-        assert pos>=0
-        new=original[:pos]+addon+original[pos:]
-        assert new[:pos]+new[pos+len(addon):]==original
-        assert m.group(1) == re.search(rb'<script\b[^>]*\bid="dn-payload"[^>]*>([A-Za-z0-9+/=]+)</script>',new).group(1)
-        p.write_bytes(new)
-        Path('/tmp/dn-login-design-test.js').write_text(js,encoding='utf-8')
-        print('PASS: only login UI added; original HTML and payload unchanged; no deployment')
-        LOGINUI
-        node --check /tmp/dn-login-design-test.js
+        import re
+
+        s = Path('release-teacher/public/index.html').read_bytes()
+        old = Path('/tmp/dn-before.html').read_bytes()
+
+        assert s.count(b'DN_SELF_REGISTRATION_20261212') == 1, 'Registration marker missing or duplicated'
+        assert b'DN_LOGIN_DESIGN_TEST_20261210' not in s, 'Old test design still present'
+        assert s.count(b'DN_LOGIN_DESIGN_FINAL_20261210') == 1, 'Final login design missing or duplicated'
+        assert b'checkMembership(' in old and b'dn_uid_v1:' in old
+        assert b'dnyanada-login-gate' in old
+
+        start = s.index(b'<style id="dn-login-design-final">')
+        end = s.index(b'</script>', start) + len(b'</script>')
+        addon = s[start:end]
+
+        assert s[end:end+1] == b'\n', 'Unexpected patch ending'
+        assert s[:start] + s[end+1:] == old, 'Original HTML changed beyond the login addon'
+        assert b'dn-reg-form' in addon
+        assert b'createUserWithEmailAndPassword' in addon
+        assert b"status:'inactive'" in addon
+        assert b"onboardingMode:'self-registration'" in addon
+        assert b'serverTimestamp()' in addon
+        assert 'लवकरच'.encode('utf-8') not in addon
+
+        js = re.search(rb'<script>(.*?)</script>', addon, re.S).group(1)
+        Path('/tmp/dn-registration.js').write_bytes(js)
+
+        print('PASS: Teacher registration integrated')
+        print('PASS: Original HTML and data code preserved')
+        print('PASS: No deployment')
+        VERIFYREG
+
+        node --check /tmp/dn-registration.js
     - name: Upload login test (no deploy)
       uses: actions/upload-artifact@v4
       with:
