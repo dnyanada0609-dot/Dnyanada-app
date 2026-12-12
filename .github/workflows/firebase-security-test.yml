@@ -1,5 +1,5 @@
 name: Test DNYANADA Firebase Rules (No Deploy)
-on:
+'on':
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,28 +27,61 @@ jobs:
           rules_version = '2';
           service cloud.firestore {
             match /databases/{database}/documents {
-              function signedIn() { return request.auth != null; }
+
+              function signedIn() {
+                return request.auth != null;
+              }
+
               function isAdmin() {
                 return signedIn()
                   && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
                   && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin';
               }
+
+              function validSelfRegistration(userId) {
+                let d = request.resource.data;
+                let fields = ['uid', 'email', 'name', 'mobile', 'status', 'onboardingMode', 'createdAt'];
+                return signedIn()
+                  && request.auth.uid == userId
+                  && d.keys().hasAll(fields)
+                  && d.keys().hasOnly(fields)
+                  && d.uid == userId
+                  && d.email is string
+                  && d.email == request.auth.token.email
+                  && d.email.size() > 0
+                  && d.email.size() <= 254
+                  && d.name is string
+                  && d.name.size() > 0
+                  && d.name.size() <= 120
+                  && d.mobile is string
+                  && d.mobile.matches('^[0-9]{10}$')
+                  && d.status == 'inactive'
+                  && d.onboardingMode == 'self-registration'
+                  && d.createdAt == request.time
+                  && !exists(/databases/$(database)/documents/subscriptions/$(userId));
+              }
+
               match /teachers/{userId} {
                 allow read: if signedIn() && (request.auth.uid == userId || isAdmin());
-                allow create, update, delete: if isAdmin();
+                allow create: if isAdmin() || validSelfRegistration(userId);
+                allow update, delete: if isAdmin();
               }
+
               match /admins/{adminId} {
                 allow read: if signedIn() && request.auth.uid == adminId;
                 allow write: if false;
               }
+
               match /subscriptions/{subscriptionId} {
                 allow read: if signedIn() && (request.auth.uid == subscriptionId || isAdmin());
                 allow create, update, delete: if isAdmin();
               }
+
               match /subscription_plans/{planId} {
                 allow read: if signedIn();
                 allow write: if isAdmin();
               }
+
               match /subscription_payments/{paymentId} {
                 allow read: if isAdmin();
                 allow create: if isAdmin()
@@ -60,18 +93,26 @@ jobs:
                   && request.resource.data.kind == 'manual';
                 allow update, delete: if false;
               }
+
               match /app_backups/{userId} {
                 function validAccount() {
                   let teacher = get(/databases/$(database)/documents/teachers/$(userId)).data;
                   let subscription = get(/databases/$(database)/documents/subscriptions/$(userId)).data;
+
                   return teacher.status == 'active'
                     && subscription.status == 'active'
                     && subscription.startDate <= request.time
                     && request.time <= subscription.expiryDate;
                 }
-                allow read, write: if signedIn() && request.auth.uid == userId && validAccount();
+
+                allow read, write: if signedIn()
+                  && request.auth.uid == userId
+                  && validAccount();
+
                 match /chunks/{chunkId} {
-                  allow read, write: if signedIn() && request.auth.uid == userId && validAccount();
+                  allow read, write: if signedIn()
+                    && request.auth.uid == userId
+                    && validAccount();
                 }
               }
             }
@@ -79,32 +120,25 @@ jobs:
           RULES
           cat > test.mjs <<'JS'
           import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
-          import { doc, getDocFromServer, setDoc, updateDoc, deleteDoc, Timestamp } from 'firebase/firestore';
+          import { doc, getDocFromServer, setDoc, updateDoc, deleteDoc, Timestamp, serverTimestamp } from 'firebase/firestore';
           import { readFileSync } from 'node:fs';
           const env = await initializeTestEnvironment({projectId:'demo-dnyanada-rules',firestore:{host:'127.0.0.1',port:8080,rules:readFileSync('firestore.rules','utf8')}});
-          const now = Date.now(), day = 86400000;
-          const valid = {status:'active',startDate:Timestamp.fromMillis(now-day),expiryDate:Timestamp.fromMillis(now+day)};
-          const cases = {
-            active: ['active',valid],
-            other: ['active',valid],
-            disabled: ['inactive',valid],
-            expired: ['active',{...valid, startDate:Timestamp.fromMillis(now-2*day),expiryDate:Timestamp.fromMillis(now-day)}],
-            future: ['active',{...valid,startDate:Timestamp.fromMillis(now+day),expiryDate:Timestamp.fromMillis(now+2*day)}],
-            suspended: ['active',{...valid,status:'inactive'}],
-            missing: ['active',null],
-            noteacher: [null,valid],
-            badtype: ['active',{...valid,expiryDate:'tomorrow'}]
-          };
-          const root = (db,id)=>doc(db,'app_backups',id);
-          const chunk = (db,id)=>doc(db,'app_backups',id,'chunks','sample');
-          const db = uid=>env.authenticatedContext(uid).firestore();
+          const now=Date.now(), day=86400000;
+          const valid={status:'active',startDate:Timestamp.fromMillis(now-day),expiryDate:Timestamp.fromMillis(now+day)};
+          const cases={active:['active',valid],other:['active',valid],disabled:['inactive',valid],expired:['active',{...valid,startDate:Timestamp.fromMillis(now-2*day),expiryDate:Timestamp.fromMillis(now-day)}],future:['active',{...valid,startDate:Timestamp.fromMillis(now+day),expiryDate:Timestamp.fromMillis(now+2*day)}],suspended:['active',{...valid,status:'inactive'}],missing:['active',null],noteacher:[null,valid],badtype:['active',{...valid,expiryDate:'tomorrow'}]};
+          const root=(d,id)=>doc(d,'app_backups',id);
+          const chunk=(d,id)=>doc(d,'app_backups',id,'chunks','sample');
+          const teacher=(d,id)=>doc(d,'teachers',id);
+          const sub=(d,id)=>doc(d,'subscriptions',id);
+          const db=uid=>env.authenticatedContext(uid,{email:uid+'@example.com'}).firestore();
+          const reg=id=>({uid:id,email:id+'@example.com',name:'Test Teacher',mobile:'1234567890',status:'inactive',onboardingMode:'self-registration',createdAt:serverTimestamp()});
           async function test(name,fn){await fn();console.log('PASS: '+name);}
           try {
             await env.withSecurityRulesDisabled(async ctx=>{
               const d=ctx.firestore();
-              for(const [id,[teacher,subscription]] of Object.entries(cases)){
-                if(teacher) await setDoc(doc(d,'teachers',id),{status:teacher});
-                if(subscription) await setDoc(doc(d,'subscriptions',id),subscription);
+              for(const [id,[t,s]] of Object.entries(cases)){
+                if(t) await setDoc(teacher(d,id),{status:t});
+                if(s) await setDoc(sub(d,id),s);
                 await setDoc(root(d,id),{schema:1,latestVersion:'legacy'});
                 await setDoc(chunk(d,id),{payload:'synthetic-only'});
               }
@@ -136,14 +170,54 @@ jobs:
             }
             await test('teacher cannot edit subscription or grant admin',async()=>{
               const d=db('active');
-              await assertFails(updateDoc(doc(d,'subscriptions','active'),{expiryDate:Timestamp.fromMillis(now+10*day)}));
-              await assertFails(updateDoc(doc(d,'teachers','active'),{status:'active'}));
+              await assertFails(updateDoc(sub(d,'active'),{expiryDate:Timestamp.fromMillis(now+10*day)}));
+              await assertFails(updateDoc(teacher(d,'active'),{status:'active'}));
               await assertFails(setDoc(doc(d,'admins','active'),{role:'admin'}));
+            });
+            await test('valid self-registration creates inactive account only',async()=>{
+              const id='newteacher', d=db(id);
+              await assertSucceeds(setDoc(teacher(d,id),reg(id)));
+              const snap=await assertSucceeds(getDocFromServer(teacher(d,id)));
+              if(snap.data().status!=='inactive')throw Error('unexpected status');
+              await assertFails(updateDoc(teacher(d,id),{status:'active'}));
+              await assertFails(setDoc(teacher(d,id),reg(id)));
+              await assertFails(deleteDoc(teacher(d,id)));
+              await assertFails(setDoc(sub(d,id),valid));
+              await assertFails(setDoc(root(d,id),{payload:'test'}));
+              await assertFails(setDoc(chunk(d,id),{payload:'test'}));
+              await assertFails(getDocFromServer(teacher(d,'active')));
+              await assertFails(getDocFromServer(sub(d,'active')));
+              await assertFails(getDocFromServer(teacher(db('other'),id)));
+              await assertFails(setDoc(doc(d,'admins',id),{role:'admin'}));
+              await assertFails(setDoc(doc(d,'subscription_payments','fake'),{teacherUid:id,amount:222,method:'cash',recordedBy:id,kind:'manual'}));
+            });
+            const invalid={active:{status:'active'},uid:{uid:'wrong'},email:{email:'wrong@example.com'},mobile:{mobile:'123'},mode:{onboardingMode:'admin'},time:{createdAt:Timestamp.fromMillis(0)},extra:{role:'admin'},emptyname:{name:''},longname:{name:'x'.repeat(121)},nonstring:{mobile:1234567890}};
+            for(const [label,patch] of Object.entries(invalid)){
+              await test('reject registration: '+label,async()=>{
+                const id='invalid-'+label,d=db(id);
+                await assertFails(setDoc(teacher(d,id),{...reg(id),...patch}));
+              });
+            }
+            await test('reject missing field, different document owner, and unauthenticated registration',async()=>{
+              const id='incomplete',d=db(id),data=reg(id);delete data.name;
+              await assertFails(setDoc(teacher(d,id),data));
+              await assertFails(setDoc(teacher(d,'victim'),reg('victim')));
+              await assertFails(setDoc(teacher(env.unauthenticatedContext().firestore(),'guest'),reg('guest')));
+              await assertFails(setDoc(teacher(db('noteacher'),'noteacher'),reg('noteacher')));
+            });
+            await test('admin can activate registered teacher and create subscription; backup then works',async()=>{
+              const id='newteacher',a=db('admin'),d=db(id);
+              await assertSucceeds(updateDoc(teacher(a,id),{status:'active'}));
+              await assertFails(setDoc(root(d,id),{schema:1}));
+              await assertSucceeds(setDoc(sub(a,id),valid));
+              await assertSucceeds(setDoc(root(d,id),{schema:1}));
+              await assertSucceeds(setDoc(chunk(d,id),{payload:'test'}));
+              await assertSucceeds(getDocFromServer(root(d,id)));
             });
             await test('admin can manage teacher and subscription; cannot modify existing payment',async()=>{
               const d=db('admin');
-              await assertSucceeds(updateDoc(doc(d,'teachers','active'),{status:'inactive'}));
-              await assertSucceeds(updateDoc(doc(d,'subscriptions','active'),{status:'active'}));
+              await assertSucceeds(updateDoc(teacher(d,'active'),{status:'inactive'}));
+              await assertSucceeds(updateDoc(sub(d,'active'),{status:'active'}));
               await assertFails(updateDoc(doc(d,'subscription_payments','existing'),{amount:0}));
               await assertFails(deleteDoc(doc(d,'subscription_payments','existing')));
               await assertSucceeds(setDoc(doc(d,'subscription_payments','new'),{teacherUid:'active',amount:222,method:'cash',recordedBy:'admin',kind:'manual'}));
@@ -152,7 +226,7 @@ jobs:
               await assertFails(getDocFromServer(root(db('active'),'active')));
             });
             console.log('ALL SECURITY TESTS PASSED. No live Firebase access or deploy.');
-          } finally { await env.cleanup(); }
+          } finally {await env.cleanup();}
           JS
           npm init -y >/dev/null
           npm install --no-audit --no-fund firebase@11 @firebase/rules-unit-testing@4 firebase-tools@14
