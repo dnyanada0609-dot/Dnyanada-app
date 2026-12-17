@@ -426,6 +426,9 @@ jobs:
         echo "PASS: Final login design integrated"
 
 
+    - name: Integrate register modules
+      run: python3 dnyanada_register_patch.py release-teacher/public/index.html
+
     - name: Upload complete teacher website test
       if: ${{ inputs.publish == 'no' }}
       uses: actions/upload-artifact@v4
