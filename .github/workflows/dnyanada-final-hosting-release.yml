@@ -429,6 +429,15 @@ jobs:
     - name: Integrate register modules
       run: python3 dnyanada_register_patch.py release-teacher/public/index.html
 
+    - name: Integrate CCE Result Dashboard and Marks Fix
+      run: |
+        set -euo pipefail
+        test -f patch_cce_result.py
+        test -f integrate_cce_result.py
+        python3 -m py_compile patch_cce_result.py integrate_cce_result.py
+        python3 integrate_cce_result.py release-teacher/public/index.html
+        echo "PASS: CCE RESULT patch integrated"
+
     - name: Upload complete teacher website test
       if: ${{ inputs.publish == 'no' }}
       uses: actions/upload-artifact@v4
