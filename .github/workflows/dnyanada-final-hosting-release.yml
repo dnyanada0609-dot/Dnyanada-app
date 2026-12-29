@@ -438,6 +438,9 @@ jobs:
         python3 integrate_cce_result.py release-teacher/public/index.html
         echo "PASS: CCE RESULT patch integrated"
 
+    - name: Integrate Masik Patrak print and edit
+      run: python3 masik_print_edit_patch.py release-teacher/public/index.html
+
     - name: Upload complete teacher website test
       if: ${{ inputs.publish == 'no' }}
       uses: actions/upload-artifact@v4
