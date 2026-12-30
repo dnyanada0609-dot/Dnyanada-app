@@ -438,8 +438,16 @@ jobs:
         python3 integrate_cce_result.py release-teacher/public/index.html
         echo "PASS: CCE RESULT patch integrated"
 
-    - name: Integrate Masik Patrak print and edit
-      run: python3 masik_print_edit_patch.py release-teacher/public/index.html
+    - name: Integrate Masik Patrak Final
+      run: |
+        set -euo pipefail
+        test -f Masik_Release.html
+        test -f masik_replace_patch.py
+        python3 -m py_compile masik_replace_patch.py
+        python3 masik_replace_patch.py release-teacher/public/index.html --html Masik_Release.html --apply
+        rm -f release-teacher/public/index.html.masik-backup
+        echo "PASS: Masik Patrak Final integrated"
+      
 
     - name: Upload complete teacher website test
       if: ${{ inputs.publish == 'no' }}
